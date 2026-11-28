@@ -432,6 +432,48 @@ export function calcularAdministracaoEnteral(nutri) {
   return { vazao: "", porVez: "", resumo: "" };
 }
 
+// =========================================================================
+// BH DO DIA ANTERIOR — fonte exclusiva: historico_bh
+// bh_previous NÃO é consultado. O BH corre das 07:00 de um dia às 06:00 do
+// seguinte e é datado pelo dia de ABERTURA — logo, as horas 00:00–06:59
+// pertencem ao BH cuja data é o DIA ANTERIOR ao BH atual.
+// A busca é por DATA, nunca por posição no array.
+// =========================================================================
+const isoUmDiaAntes = (iso) => {
+  const [a, m, d] = String(iso || '').split('-').map(Number);
+  if (!a || !m || !d) return '';
+  const dt = new Date(a, m - 1, d);
+  dt.setDate(dt.getDate() - 1);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`;
+};
+
+// Data de hoje no fuso da UTI (UTC-4), sem risco de deslocamento
+const hojeManausISO = () => new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Manaus',
+  year: 'numeric', month: '2-digit', day: '2-digit'
+}).format(new Date());
+
+// Escolhe no histórico o BH do dia anterior ao BH atual.
+// RIGOR: só aceita o dia anterior EXATO. Se ele não existir, devolve null e as
+// horas sem origem entram como ZERO no cálculo — nunca empresta outro dia.
+const selecionarBHDoDiaAnterior = (bhAtual, historicoBH) => {
+  const lista = (Array.isArray(historicoBH) ? historicoBH : [])
+    .filter(h => h && h.date && (h.losses || h.gains || h.vitals));
+  if (lista.length === 0) return null;
+
+  const dataAtual = String(bhAtual?.date || '').trim();
+
+  // BH atual sem data (recém-criado, jamais salvo): usa a entrada mais recente
+  if (!dataAtual) {
+    const ordenado = lista.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    return ordenado[ordenado.length - 1] || null;
+  }
+
+  // Dia anterior exato. Sem fallback: ausente = 0h.
+  return lista.find(h => String(h.date) === isoUmDiaAntes(dataAtual)) || null;
+};
+
 export const limparHDMedica = (e) => {
   if (e) e.preventDefault();
   if (!window.confirm("ATENÇÃO: Deseja apagar toda a Prescrição Médica e a Evolução da Nefrologia?")) return;
@@ -993,9 +1035,8 @@ export const calculateDiurese12hMlKgH = (patient) => {
   const safePatient = ensureBHStructure(patient);
 
   const bhAtual = safePatient.bh;
-  // Busca o BH anterior: primeiro tenta bh_previous, depois o último item do historico_bh
-  const historicoBH = patient.historico_bh || [];
-  const bhPrev = safePatient.bh_previous || (historicoBH.length > 0 ? historicoBH[historicoBH.length - 1] : null);
+  // Fonte da diurese anterior: historico_bh, escolhido pela DATA do dia anterior
+  const bhPrev = selecionarBHDoDiaAnterior(bhAtual, patient.historico_bh);
 
   const currentHourStr = String(new Date().getHours()).padStart(2, "0") + ":00";
   let currentIndex = BH_HOURS.indexOf(currentHourStr);
@@ -1003,6 +1044,7 @@ export const calculateDiurese12hMlKgH = (patient) => {
 
   const currentHourNum = new Date().getHours();
   const HORA_VIRADA_BH = 7; // O BH vira às 07h
+  const bhVirouHoje = String(bhAtual?.date || '') === hojeManausISO();
 
   let diureseBruta = 0;
   let crossedVirada = false;
@@ -1016,7 +1058,10 @@ export const calculateDiurese12hMlKgH = (patient) => {
 
     let targetBH = bhAtual;
 
-    if (currentHourNum >= HORA_VIRADA_BH) {
+    // Só cruza para o BH anterior se a virada das 07h REALMENTE aconteceu,
+    // isto é, se o BH atual já está datado de hoje. Sem esse teste, quando a
+    // automação das 07h atrasa, leríamos 00–06 de ontem no lugar de hoje.
+    if (currentHourNum >= HORA_VIRADA_BH && bhVirouHoje) {
       if (hourNumAtCheck < HORA_VIRADA_BH) crossedVirada = true;
       if (crossedVirada) targetBH = bhPrev;
     }
@@ -1046,16 +1091,16 @@ export const analyzeOliguriaForSOFA = (patient) => {
 
   const safePatient = ensureBHStructure(patient);
 
-  // 2. Busca o BH anterior em historico_bh (onde a automação às 07h realmente salva)
+  // 2. BH anterior: historico_bh, escolhido pela DATA do dia anterior (nunca bh_previous)
   const bhAtual = safePatient.bh;
-  const historicoBH = patient.historico_bh || [];
-  const bhPrev = safePatient.bh_previous || (historicoBH.length > 0 ? historicoBH[historicoBH.length - 1] : null);
+  const bhPrev = selecionarBHDoDiaAnterior(bhAtual, patient.historico_bh);
 
   const currentHourNum = new Date().getHours();
   let currentIndex = BH_HOURS.findIndex(h => h.startsWith(String(currentHourNum).padStart(2, '0')));
   if (currentIndex === -1) currentIndex = BH_HOURS.length - 1;
 
   const HORA_VIRADA_BH = 7; // O BH vira às 07h
+  const bhVirouHoje = String(bhAtual?.date || '') === hojeManausISO();
 
   let diurese6 = 0, diurese12 = 0, diurese24 = 0;
 
@@ -1071,7 +1116,7 @@ export const analyzeOliguriaForSOFA = (patient) => {
 
     let targetBH = bhAtual;
 
-    if (currentHourNum >= HORA_VIRADA_BH) {
+    if (currentHourNum >= HORA_VIRADA_BH && bhVirouHoje) {
       // BH já virou às 07h — ao cruzar para antes das 07h, tudo abaixo é bhPrev
       if (hourNumAtCheck < HORA_VIRADA_BH) crossedVirada = true;
       if (crossedVirada) targetBH = bhPrev;
