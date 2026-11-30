@@ -2491,7 +2491,7 @@ const TRE_CHECKLIST = [
               <div>
                 <label className="text-xs font-bold text-slate-600 mb-2 block text-center">Nº da Cânula</label>
                 <div className="flex flex-wrap justify-center gap-2">
-                  {['5', '6', '7', '7.5', '8', '8.5', '9', '10'].map(num => (
+                  {['5', '6', '6.5', '7', '7.5', '8', '8.5', '9', '9.5'].map(num => (
                     <button key={num} onClick={() => setModalTrocaTOT({ ...modalTrocaTOT, numeroCannula: num })} className={`w-14 p-3 rounded-xl border-2 font-black text-lg transition-all ${modalTrocaTOT.numeroCannula === num ? 'border-cyan-500 bg-cyan-50 text-cyan-700 shadow-md scale-[1.05]' : 'border-slate-200 bg-white text-slate-500 hover:border-cyan-200'}`}>{num}</button>
                   ))}
                 </div>
