@@ -263,6 +263,46 @@ const HORAS_SIGLA_ESCALA = {
   ATM: 0, F: 0, FE: 0, FA: 0, '': 0
 };
 
+// =========================================================================
+// OCORRÊNCIAS NA IMPRESSÃO DA ESCALA
+// ATM e F vivem na TAG do nome do slot ([ATESTADO] / [FALTOU]); FE e FA vivem
+// na própria sigla. Em ambos os casos a CARGA vem do turno substituído.
+// =========================================================================
+const TAGS_OCORRENCIA = /\s*\[(ATESTADO|FALTOU|EXTRA|EXCLU[ÍI]DO)\]\s*/gi;
+
+const removerTagsOcorrencia = (nome) =>
+  String(nome || '').replace(TAGS_OCORRENCIA, ' ').replace(/\s+/g, ' ').trim();
+
+// Rótulo que deve aparecer na célula impressa
+const siglaImpressao = (slot, nomeBruto) => {
+  const nome = String(nomeBruto || '');
+  if (nome.includes('[ATESTADO]')) return 'ATM';
+  if (nome.includes('[FALTOU]')) return 'F';
+  return String(slot?.sigla || '').trim().toUpperCase();
+};
+
+// Turno REAL de origem — a carga que FE / FA / ATM herdam
+const origemImpressao = (slot, rotulo) => {
+  const s = String(rotulo || '').trim().toUpperCase();
+  if (s !== 'FE' && s !== 'FA' && s !== 'ATM') return '';
+  const direta = String(slot?.sigla || '').trim().toUpperCase();
+  const herdada = String(slot?.siglaOriginal || '').trim().toUpperCase();
+  const ehTurnoReal = direta && !['FE', 'FA', 'ATM', 'F'].includes(direta)
+    && HORAS_SIGLA_ESCALA[direta];
+  return ehTurnoReal ? direta : (herdada || '');
+};
+
+// Carga do dia: F zera; FE/FA/ATM herdam; demais usam a própria sigla
+const horasDiaEscala = (rotulo, origem) => {
+  const s = String(rotulo || '').trim().toUpperCase();
+  if (!s) return 0;
+  if (s === 'F') return 0;
+  if (s === 'FE' || s === 'FA' || s === 'ATM') {
+    return HORAS_SIGLA_ESCALA[String(origem || '').toUpperCase()] || 0;
+  }
+  return HORAS_SIGLA_ESCALA[s] || 0;
+};
+
 const DIAS_SEMANA_CURTO = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
 
 const TEXTO_RESPONSABILIDADE =
@@ -367,7 +407,10 @@ const montarPaginaEscala = (docPdf, d, { pageW, pageH, margem, logoBase64 }) => 
   }]);
 
   const montarLinha = (item, tipo, permitirFerias = true) => {
-    const carga = Object.values(item.dias || {}).reduce((s, sig) => s + (HORAS_SIGLA_ESCALA[sig] || 0), 0);
+    // 🆕 FE/FA/ATM somam a carga do turno substituído; F zera
+    const carga = Object.keys(item.dias || {}).reduce(
+      (s, dd) => s + horasDiaEscala(item.dias[dd], (item.origens || {})[dd]), 0
+    );
     const nomeLimpo = item.nome || '';
     const conselho = item.conselho || '';
     const matricula = item.matricula || '';
@@ -389,7 +432,10 @@ const montarPaginaEscala = (docPdf, d, { pageW, pageH, margem, logoBase64 }) => 
         { content: conselho, styles: { halign: 'center', fontSize: 6 } },
         { content: matricula, styles: { halign: 'center', fontSize: 6 } }
       ];
-      dias.forEach(dd => linha.push({ content: (item.dias || {})[dd] || '', styles: { halign: 'center', fontSize: 6 } }));
+      dias.forEach(dd => linha.push({
+        content: (item.dias || {})[dd] || '',
+        styles: { halign: 'center', fontSize: 6 }
+      }));
       linha.push({ content: `${carga}h`, styles: { halign: 'center', fontStyle: 'bold', fontSize: 6 } });
       return linha;
     }
@@ -7743,21 +7789,28 @@ const imprimirRelatorioGeladeira = () => {
             candidatos[0] ||
             {};
 
+          // 🆕 Rótulo e turno de origem do dia (ATM/F pela tag, FE/FA pela sigla)
+          const siglaDia = siglaImpressao(t, nome);
+          const origemDia = origemImpressao(t, siglaDia);
+          const nomeExibicao = limparNomeEscala(removerTagsOcorrencia(nome));
+
           // Se o slot TEM matrícula, usa ela mesmo sem cadastro correspondente
           const matricula = matSlot || prof.matricula || '';
-          const chave = `${normalizarBuscaEscala(limparNomeEscala(nome))}|${matricula}`;
+          const chave = `${normalizarBuscaEscala(nomeExibicao)}|${matricula}`;
 
           if (!porMatricula[chave]) {
             porMatricula[chave] = {
-              nome: limparNomeEscala(nome),
+              nome: nomeExibicao,
               matricula,
               conselho: prof.numeroConselho || prof.conselho || '',
               siglaConselho: prof.siglaConselho || '',
               dias: {},
+              origens: {},   // 🆕 turno substituído por dia (FE/FA/ATM)
               extra: t.extra === true || t.tipo === 'plantao_extra'
             };
           }
-          porMatricula[chave].dias[dia] = t.sigla;
+          porMatricula[chave].dias[dia] = siglaDia;
+          if (origemDia) porMatricula[chave].origens[dia] = origemDia;
         });
       });
 
@@ -7791,16 +7844,21 @@ const imprimirRelatorioGeladeira = () => {
             cands[0] ||
             {};
 
+          const siglaDiaE = siglaImpressao(t, nomeBruto);
+          const origemDiaE = origemImpressao(t, siglaDiaE);
+
           if (!extrasPorMatricula[chave]) {
             extrasPorMatricula[chave] = {
               nome: nomeLimpo,
               matricula: mat,
               conselho: profE.numeroConselho || profE.conselho || '',
               siglaConselho: profE.siglaConselho || '',
-              dias: {}
+              dias: {},
+              origens: {}
             };
           }
-          extrasPorMatricula[chave].dias[dia] = t.sigla;
+          extrasPorMatricula[chave].dias[dia] = siglaDiaE;
+          if (origemDiaE) extrasPorMatricula[chave].origens[dia] = origemDiaE;
         });
       });
 
@@ -7839,7 +7897,9 @@ const imprimirRelatorioGeladeira = () => {
           nome: nomeLimpo,
           matricula,
           conselho: prof.numeroConselho || prof.conselho || '',
-          dias: bloco.dias || {}
+          dias: bloco.dias || {},
+          // 🆕 nas tabelas especiais o turno substituído fica neste mapa
+          origens: bloco.siglaOriginalPorDia || {}
         };
       });
 
