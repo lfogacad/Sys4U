@@ -88,11 +88,36 @@ const getDiaSemana = (anoMes, diaStr) => {
   return ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'][d.getDay()];
 };
 
+// =========================================================================
+// ATESTADO PARCIAL — <TURNO>ATM  (ex.: DATM = trabalha D, atesta a noite)
+// A célula mostra o turno trabalhado e ATM empilhados; a CARGA permanece a do
+// plantão ORIGINAL, guardada em siglaOriginal (atestado não desconta).
+// O `dic` é passado por parâmetro porque a grade usa DICIONARIO_SIGLAS_DASH
+// e a impressão usa HORAS_SIGLA_ESCALA.
+// =========================================================================
+const ehAtestadoParcial = (sigla, dic) => {
+  const s = String(sigla || '').trim().toUpperCase();
+  if (!s || s === 'ATM' || !s.endsWith('ATM')) return false;
+  const prefixo = s.slice(0, -3);
+  return !!prefixo && !!dic && !!dic[prefixo];
+};
+
+// Devolve ['D', 'ATM'] para DATM — ou null se não for composta
+const partesAtestadoParcial = (sigla, dic) =>
+  ehAtestadoParcial(sigla, dic)
+    ? [String(sigla).trim().toUpperCase().slice(0, -3), 'ATM']
+    : null;
+
+// Célula composta imprime empilhada: "D" e "ATM" em duas linhas
+const textoCelulaEscala = (sigla) => {
+  const partes = partesAtestadoParcial(sigla, HORAS_SIGLA_ESCALA);
+  return partes ? `${partes[0]}\nATM` : String(sigla || '');
+};
+
 // ===== SOMA DE HORAS DE PLANTÃO DO MÊS =====
 // D, N = 12h · DN = 24h · M, T, V = 6h — valores de DICIONARIO_SIGLAS_DASH.horas.
-// F  : falta — o dia não soma nada (0h), por decisão, sem aviso.
-// FE / FA / ATM : preservam a carga do turno que ocupava a célula, guardado em
-//                 siglaOriginalPorDia[dia]. Sem origem registrada, somam 0h.
+// F : falta, zera o dia. FE / FA / ATM e as compostas (DATM, NATM...) herdam
+// a carga do turno substituído, guardada em siglaOriginalPorDia[dia].
 const SIGLAS_QUE_HERDAM = ['FE', 'FA', 'ATM'];
 const SIGLAS_QUE_ZERAM = ['F'];
 
@@ -103,11 +128,12 @@ const somarHorasMes = (dias, siglaOriginalPorDia) => {
     const sigla = valor.trim().toUpperCase();
     if (!sigla) return;
 
-    // Falta — não soma
     if (SIGLAS_QUE_ZERAM.includes(sigla)) return;
 
-    // Siglas de preservação — herdam a carga do turno que estava na célula
-    if (SIGLAS_QUE_HERDAM.includes(sigla)) {
+    const herda = SIGLAS_QUE_HERDAM.includes(sigla)
+      || ehAtestadoParcial(sigla, DICIONARIO_SIGLAS_DASH);   // 🆕 DATM, NATM...
+
+    if (herda) {
       const original = String(siglaOriginalPorDia?.[dia] || '').trim().toUpperCase();
       const turnoOriginal = original ? DICIONARIO_SIGLAS_DASH[original] : null;
       if (turnoOriginal) total += turnoOriginal.horas;
@@ -284,7 +310,8 @@ const siglaImpressao = (slot, nomeBruto) => {
 // Turno REAL de origem — a carga que FE / FA / ATM herdam
 const origemImpressao = (slot, rotulo) => {
   const s = String(rotulo || '').trim().toUpperCase();
-  if (s !== 'FE' && s !== 'FA' && s !== 'ATM') return '';
+  const composta = ehAtestadoParcial(s, HORAS_SIGLA_ESCALA);
+  if (s !== 'FE' && s !== 'FA' && s !== 'ATM' && !composta) return '';
   const direta = String(slot?.sigla || '').trim().toUpperCase();
   const herdada = String(slot?.siglaOriginal || '').trim().toUpperCase();
   const ehTurnoReal = direta && !['FE', 'FA', 'ATM', 'F'].includes(direta)
@@ -297,7 +324,7 @@ const horasDiaEscala = (rotulo, origem) => {
   const s = String(rotulo || '').trim().toUpperCase();
   if (!s) return 0;
   if (s === 'F') return 0;
-  if (s === 'FE' || s === 'FA' || s === 'ATM') {
+  if (s === 'FE' || s === 'FA' || s === 'ATM' || ehAtestadoParcial(s, HORAS_SIGLA_ESCALA)) {
     return HORAS_SIGLA_ESCALA[String(origem || '').toUpperCase()] || 0;
   }
   return HORAS_SIGLA_ESCALA[s] || 0;
@@ -432,10 +459,7 @@ const montarPaginaEscala = (docPdf, d, { pageW, pageH, margem, logoBase64 }) => 
         { content: conselho, styles: { halign: 'center', fontSize: 6 } },
         { content: matricula, styles: { halign: 'center', fontSize: 6 } }
       ];
-      dias.forEach(dd => linha.push({
-        content: (item.dias || {})[dd] || '',
-        styles: { halign: 'center', fontSize: 6 }
-      }));
+      dias.forEach(dd => linha.push({ content: textoCelulaEscala((item.dias || {})[dd]), styles: { halign: 'center', fontSize: 6 } }));
       linha.push({ content: `${carga}h`, styles: { halign: 'center', fontStyle: 'bold', fontSize: 6 } });
       return linha;
     }
@@ -455,15 +479,23 @@ const montarPaginaEscala = (docPdf, d, { pageW, pageH, margem, logoBase64 }) => 
     while (cursor <= d.ultimoDia) {
       if (cursor === diaInicio) {
         const span = diaFim - diaInicio + 1;
+        const ehLic = feriasItem.tipo === 'Licença';
+        const motivo = ehLic ? String(feriasItem.motivo || '').trim() : '';
         linha.push({
-          content: 'FÉRIAS',
+          content: motivo ? `${ehLic ? 'LICENÇA' : 'FÉRIAS'}\n${motivo}` : (ehLic ? 'LICENÇA' : 'FÉRIAS'),
           colSpan: span,
-          styles: { halign: 'center', fontSize: 6, fontStyle: 'bold', fillColor: [220, 220, 220] }
+          styles: {
+            halign: 'center',
+            valign: 'middle',
+            fontSize: motivo ? 5 : 6,
+            fontStyle: 'bold',
+            fillColor: ehLic ? [233, 226, 246] : [220, 220, 220]
+          }
         });
         cursor = diaFim + 1;
       } else {
         const dd = String(cursor).padStart(2, '0');
-        linha.push({ content: (item.dias || {})[dd] || '', styles: { halign: 'center', fontSize: 6 } });
+        linha.push({ content: textoCelulaEscala((item.dias || {})[dd]), styles: { halign: 'center', fontSize: 6 } });
         cursor++;
       }
     }
@@ -6344,7 +6376,8 @@ const imprimirRelatorioGeladeira = () => {
         const siglaSlot = String(s?.sigla || '');
         if (!siglaSlot && !nomeStr) return;               // placeholder vazio
         if (nomeStr.includes('[FALTOU]') || siglaSlot === 'F') return;   // falta zera
-        if (nomeStr.includes('[ATESTADO]') || siglaSlot === 'ATM') {     // atestado mantém carga
+        if (nomeStr.includes('[ATESTADO]') || siglaSlot === 'ATM'
+            || ehAtestadoParcial(siglaSlot, DICIONARIO_SIGLAS_DASH)) {   // atestado (total ou parcial) mantém carga
           total += calcularHorasSigla(s.siglaOriginal || siglaSlot);
           return;
         }
@@ -6362,7 +6395,8 @@ const imprimirRelatorioGeladeira = () => {
       const feriasVis = diasDeFerias(visitadorMes.nome);
       const diasValidos = {};
       Object.entries(visitadorMes.dias || {}).forEach(([dia, val]) => {
-        if (!feriasVis[dia]) diasValidos[dia] = val;
+        // Férias removem a carga do dia; LICENÇA preserva (o dia marcado continua contando)
+        if (feriasVis[dia] !== true) diasValidos[dia] = val;
       });
       total += somarHorasMes(diasValidos, visitadorMes.siglaOriginalPorDia);
     }
@@ -6370,7 +6404,7 @@ const imprimirRelatorioGeladeira = () => {
       const feriasRT = diasDeFerias(responsavelTecnicoMes.nome);
       const diasValidos = {};
       Object.entries(responsavelTecnicoMes.dias || {}).forEach(([dia, val]) => {
-        if (!feriasRT[dia]) diasValidos[dia] = val;
+        if (feriasRT[dia] !== true) diasValidos[dia] = val;
       });
       total += somarHorasMes(diasValidos, responsavelTecnicoMes.siglaOriginalPorDia);
     }
@@ -6379,7 +6413,7 @@ const imprimirRelatorioGeladeira = () => {
       const feriasGer = diasDeFerias(gerenciaEnfermagemMes.nome);
       const diasValidosGer = {};
       Object.entries(gerenciaEnfermagemMes.dias || {}).forEach(([dia, val]) => {
-        if (!feriasGer[dia]) diasValidosGer[dia] = val;
+        if (feriasGer[dia] !== true) diasValidosGer[dia] = val;
       });
       total += somarHorasMes(diasValidosGer, gerenciaEnfermagemMes.siglaOriginalPorDia);
     }
@@ -6448,7 +6482,13 @@ const imprimirRelatorioGeladeira = () => {
         if (ultimo) periodosParaLimpar.push(ultimo);
       }
 
-      periodosParaLimpar.forEach(periodoAlvo => {
+      // 🆕 LICENÇA PRESERVA OS PLANTÕES: só FÉRIAS removem os slots dos dias
+      // cobertos. O filtro é por PERÍODO (e não no início da função) para cobrir
+      // a edição Férias → Licença: o período anterior, ainda 'Férias', continua
+      // limpando os dias que deixaram de ser férias.
+      periodosParaLimpar
+        .filter(periodo => periodo && periodo.tipo !== 'Licença')
+        .forEach(periodoAlvo => {
         if (!periodoAlvo?.nome || !periodoAlvo?.inicio || !periodoAlvo?.dias) return;
         const buscaP = normalizarBuscaEscala(periodoAlvo.nome);
         const [ano, mes, diaIni] = periodoAlvo.inicio.split('-').map(Number);
@@ -6519,6 +6559,26 @@ const imprimirRelatorioGeladeira = () => {
           if (anoMesDia !== dataSelecionada.substring(0, 7)) continue;
           const dia = String(d.getUTCDate()).padStart(2, '0');
           mapa[dia] = periodo.tipo === 'Licença' ? 'licenca' : true;
+        }
+      });
+    return mapa;
+  };
+
+  // Motivo da licença por dia do mês ('') — paralelo a diasDeFerias.
+  // Usado só para EXIBIÇÃO na célula mesclada; não interfere no cálculo.
+  const motivoLicencaPorDia = (nomeProfissional) => {
+    const alvo = normalizarBuscaEscala(nomeProfissional);
+    const mapa = {};
+    feriasMes
+      .filter(f => f.tipo === 'Licença' && normalizarBuscaEscala(f.nome) === alvo && f.inicio && f.dias)
+      .forEach(periodo => {
+        const [ano, mes, diaIni] = periodo.inicio.split('-').map(Number);
+        for (let i = 0; i < periodo.dias; i++) {
+          const d = new Date(Date.UTC(ano, mes - 1, diaIni + i));
+          const anoMesDia = String(d.getUTCFullYear()).padStart(4, '0') + '-' + String(d.getUTCMonth() + 1).padStart(2, '0');
+          if (anoMesDia !== dataSelecionada.substring(0, 7)) continue;
+          const dia = String(d.getUTCDate()).padStart(2, '0');
+          mapa[dia] = String(periodo.motivo || '').trim();
         }
       });
     return mapa;
@@ -6782,12 +6842,14 @@ const imprimirRelatorioGeladeira = () => {
         });
       });
     const ordemTurnos = { 'M': 1, 'T': 2, 'N': 3, 'D': 4, 'DN': 5, 'V': 6, 'ATM': 7, 'F': 8, 'FE': 9, 'FA': 10 };
+    // 🆕 compostas (DATM, NATM...) ficam antes do ATM puro na exibição
+    const pesoOrdem = (s) => ordemTurnos[s] || (ehAtestadoParcial(s, DICIONARIO_SIGLAS_DASH) ? 6.5 : 99);
     const ordenar = (dados) => {
       Object.keys(dados).forEach(nome => {
         Object.keys(dados[nome]).forEach(d => {
           dados[nome][d] = dados[nome][d]
-            .sort((a, b) => (ordemTurnos[a] || 99) - (ordemTurnos[b] || 99))
-            .join('');
+            .sort((a, b) => pesoOrdem(a) - pesoOrdem(b))
+            .join(' ');
         });
       });
       return Object.keys(dados).sort().reduce((acc, k) => { acc[k] = dados[k]; return acc; }, {});
@@ -7113,17 +7175,54 @@ const imprimirRelatorioGeladeira = () => {
 
       // 2. Grava o novo slot determinístico (célula não-vazia)
       if (novaSigla) {
+        const ehParcial = ehAtestadoParcial(novaSigla, DICIONARIO_SIGLAS_DASH);
+        const turnoTrabalhado = ehParcial ? novaSigla.slice(0, -3) : '';
         const ehAtestado = novaSigla === 'ATM';
-        const ehFalta = novaSigla === 'F'; // 🆕
-        const ehFeriado = novaSigla === 'FE';   // 🆕 mesma linha, sem tag
-        const ehFolgaAniv = novaSigla === 'FA'; // 🆕 mesma linha, sem tag
-        const ehHerdaTurno = ehAtestado || ehFalta || ehFeriado || ehFolgaAniv;
-        const ehTagNoNome = ehAtestado || ehFalta; // só ATM/F viram linha própria
+        const ehFalta = novaSigla === 'F';
+        const ehFeriado = novaSigla === 'FE';
+        const ehFolgaAniv = novaSigla === 'FA';
+        const ehHerdaTurno = ehAtestado || ehFalta || ehFeriado || ehFolgaAniv || ehParcial;
+        const ehTagNoNome = ehAtestado || ehFalta;   // composta NÃO vira linha própria
+
+        const horasDe = (sg) =>
+          DICIONARIO_SIGLAS_DASH[String(sg || '').toUpperCase()]?.horas || 0;
+
+        // 🆕 Atestado parcial precisa de origem e de uma parte trabalhada menor
+        // que o plantão. Sem isso não há o que herdar.
+        if (ehParcial) {
+          if (!turnoOrigem) {
+            alert(
+              `Atestado parcial (${novaSigla}) precisa do plantão de origem.\n\n` +
+              `Digite primeiro o plantão do servidor (D, DN, M...) e depois ${novaSigla}.`
+            );
+            setRefreshChave(k => k + 1);
+            return;
+          }
+          const hOrig = horasDe(turnoOrigem);
+          const hTrab = horasDe(turnoTrabalhado);
+          if (!hTrab || hTrab >= hOrig) {
+            alert(
+              `Atestado parcial inválido: ${turnoTrabalhado} tem ${hTrab}h e o plantão ` +
+              `original (${turnoOrigem}) tem ${hOrig}h.\n\n` +
+              `A parte trabalhada precisa ser menor que o plantão, senão não sobra ` +
+              `período para o atestado.`
+            );
+            setRefreshChave(k => k + 1);
+            return;
+          }
+        }
 
         const t = DICIONARIO_SIGLAS_DASH[novaSigla]
-          || { nome: ehAtestado ? 'Atestado' : ehFalta ? 'Falta' : ehFeriado ? 'Feriado' : ehFolgaAniv ? 'Folga Aniversário' : novaSigla, inicio: '', fim: '', tipo: 'plantonista' };
+          || (ehParcial ? DICIONARIO_SIGLAS_DASH[turnoTrabalhado] : null)
+          || {
+            nome: ehAtestado ? 'Atestado' : ehFalta ? 'Falta' : ehFeriado ? 'Feriado'
+              : ehFolgaAniv ? 'Folga Aniversário' : novaSigla,
+            inicio: '', fim: '', tipo: 'plantonista'
+          };
 
-        const idNovo = ehAtestado ? `${buscaP}_ATESTADO` : ehFalta ? `${buscaP}_FALTOU` : `${buscaP}_${novaSigla}`;
+        const idNovo = ehAtestado ? `${buscaP}_ATESTADO`
+          : ehFalta ? `${buscaP}_FALTOU`
+          : `${buscaP}_${novaSigla}`;
 
         const slotNovo = {
           id: idNovo,
@@ -7133,23 +7232,23 @@ const imprimirRelatorioGeladeira = () => {
           cadastradoEm: new Date().toISOString(),
           categoria: SLUG_CATEGORIA[slug] || categoriaAtiva,
           data: `${anoMes}-${dia}`,
-          // FE/FA gravam a PRÓPRIA sigla → a célula mostra FE/FA
-          sigla: ehAtestado ? (slotBase?.sigla || 'ATM')
-               : ehFalta   ? (slotBase?.sigla || 'F')
-               : novaSigla,
-          turno: ehAtestado ? (slotBase?.turno || 'Atestado')
-               : ehFalta   ? (slotBase?.turno || 'Falta')
-               : ehFeriado ? 'Feriado'
-               : ehFolgaAniv ? 'Folga Aniversário'
-               : t.nome,
-          horario: ehAtestado ? (slotBase?.horario || 'Atestado')
-                 : ehFalta   ? (slotBase?.horario || 'Falta')
-                 : ehHerdaTurno ? (slotBase?.horario || '')
-                 : `${t.inicio} às ${t.fim}`,
-          // SÓ ATM e F ganham tag no nome; FE/FA mantêm nome puro → mesma linha
+          // FE/FA/composta gravam a PRÓPRIA sigla → a célula mostra o rótulo
+          sigla: ehAtestado ? (slotBase?.sigla || 'ATM') : novaSigla,
+          turno: ehParcial ? `${t.nome} + Atestado`
+            : ehAtestado ? (slotBase?.turno || 'Atestado')
+            : ehFalta ? (slotBase?.turno || 'Falta')
+            : ehFeriado ? 'Feriado'
+            : ehFolgaAniv ? 'Folga Aniversário'
+            : t.nome,
+          horario: ehParcial ? (slotBase?.horario || `${t.inicio} às ${t.fim}`)
+            : ehAtestado ? (slotBase?.horario || 'Atestado')
+            : ehFalta ? (slotBase?.horario || 'Falta')
+            : ehHerdaTurno ? (slotBase?.horario || '')
+            : `${t.inicio} às ${t.fim}`,
+          // SÓ ATM e F ganham tag no nome
           nome: ehTagNoNome
-              ? `${nomeProfissional.toUpperCase()} ${ehAtestado ? '[ATESTADO]' : '[FALTOU]'}`
-              : nomeProfissional.toUpperCase(),
+            ? `${nomeProfissional.toUpperCase()} ${ehAtestado ? '[ATESTADO]' : '[FALTOU]'}`
+            : nomeProfissional.toUpperCase(),
           status: "Confirmado",
           tipo: ehHerdaTurno ? (slotBase?.tipo || t.tipo) : t.tipo,
           extra: false,
@@ -7158,8 +7257,12 @@ const imprimirRelatorioGeladeira = () => {
           modificadoEm: new Date().toISOString()
         };
 
-        // Carga original preservada para soma de horas (mesma lógica do ATM)
-        if (ehFeriado || ehFolgaAniv) {
+        // Carga original preservada para soma de horas
+        if (ehParcial) {
+          slotNovo.siglaOriginal = turnoOrigem;
+          slotNovo.turnoTrabalhado = turnoTrabalhado;
+          slotNovo.statusAlteracao = 'Atestado parcial';
+        } else if (ehFeriado || ehFolgaAniv) {
           slotNovo.siglaOriginal = turnoOrigem;
           slotNovo.statusAlteracao = ehFeriado ? 'Feriado' : 'Folga Aniversário';
         } else if (ehTagNoNome) {
@@ -7168,8 +7271,7 @@ const imprimirRelatorioGeladeira = () => {
           if (ehAtestado) slotNovo.siglaOriginal = turnoOrigem;
         }
 
-        // FE / FA / ATM sem turno de origem → o dia soma 0h. F nunca entra:
-        // zerar por falta é intencional.
+        // FE / FA / ATM sem turno de origem somam 0h (a composta é bloqueada acima)
         if ((ehAtestado || ehFeriado || ehFolgaAniv) && !turnoOrigem) {
           avisoSemHeranca = `${novaSigla} no dia ${dia}`;
         }
@@ -7241,6 +7343,18 @@ const imprimirRelatorioGeladeira = () => {
       }
     }
     return segs;
+  };
+
+  // Motivos únicos de um segmento mesclado (seg.inicio é 0-based, seg.len em dias).
+  // Licenças consecutivas com motivos diferentes são unidas por " · ".
+  const motivosDoSegmento = (mapaMotivos, seg) => {
+    const unicos = [];
+    for (let k = 0; k < seg.len; k++) {
+      const dia = String(seg.inicio + k + 1).padStart(2, '0');
+      const m = mapaMotivos?.[dia];
+      if (m && !unicos.includes(m)) unicos.push(m);
+    }
+    return unicos.join(' · ');
   };
 
   // ===== TARIFAS DE PLANTÃO EXTRA (por hora) =====
@@ -7705,6 +7819,11 @@ const imprimirRelatorioGeladeira = () => {
     return s;
   };
 
+  // Célula composta imprime empilhada: "D" e "ATM" em duas linhas
+  const textoCelulaEscala = (sigla) => {
+    const partes = partesAtestadoParcial(sigla, HORAS_SIGLA_ESCALA);
+    return partes ? `${partes[0]}\nATM` : String(sigla || '');
+  };
 
   // ===== BUSCA DE DADOS PARA IMPRESSÃO DA ESCALA =====
   const buscarDadosImpressao = async (mesAlvo, categorias) => {
@@ -7864,14 +7983,16 @@ const imprimirRelatorioGeladeira = () => {
 
       // ---- Férias / licenças ----
       const ferias = (dadosMes.ferias || []).map(f => {
-        // Estrutura vista no Firebase: { id, nome, inicio/dataInicio, dias, ... }
+        // Estrutura vista no Firebase: { id, nome, inicio/dataInicio, dias, tipo, motivo }
         const nomeF = f.nome || f.servidor || '';
         return {
           nome: limparNomeEscala(nomeF),
           nomeBruto: nomeF,
           matricula: extrairMatricula(nomeF) || f.matricula || '',
           inicio: f.inicio || f.dataInicio || f.data || '',
-          dias: Number(f.dias || f.quantidadeDias || f.diasFerias || 0)
+          dias: Number(f.dias || f.quantidadeDias || f.diasFerias || 0),
+          tipo: f.tipo === 'Licença' ? 'Licença' : 'Férias',   // 🆕
+          motivo: String(f.motivo || '').trim()                // 🆕
         };
       }).filter(f => f.inicio && f.dias > 0);
 
@@ -14828,6 +14949,7 @@ const imprimirRelatorioGeladeira = () => {
                       {!isLoadingMes && Object.entries(plantoesDoMes).map(([nome, dias]) => {
                         const totalHoras = horasCombinadasPessoa(nome);
                         const feriasDias = diasDeFerias(nome);
+                        const motivoLic = motivoLicencaPorDia(nome);
                         // FE / FA / ATM sem turno de origem somam 0h — sinaliza
                         const semHerancaReg = diasSemHeranca(registroRegularComOrigem(nome, dias));
                         const diasSemHerancaSet = new Set(semHerancaReg.map(d => d.dia));
@@ -14850,13 +14972,29 @@ const imprimirRelatorioGeladeira = () => {
                             // 🌴 Férias/Licença: UMA célula mesclada cobrindo o período
                             if (seg.tipo === 'ferias' || seg.tipo === 'licenca') {
                               const ehLic = seg.tipo === 'licenca';
+                              const motivoSeg = ehLic ? motivosDoSegmento(motivoLic, seg) : '';
+                              // Dias do segmento que TÊM plantão registrado: as horas são contadas
+                              const diasComSigla = ehLic
+                                ? Array.from({ length: seg.len }, (_, k) => String(seg.inicio + k + 1).padStart(2, '0'))
+                                    .filter(dd => dias[dd])
+                                    .map(dd => `${dd}:${dias[dd]}`)
+                                : [];
                               return (
                                 <td key={`${seg.tipo}-${seg.inicio}`} colSpan={seg.len}
-                                    className={`p-0 border-r border-slate-200 text-center align-middle ${ehLic ? 'bg-violet-100' : 'bg-sky-100'}`}
-                                    title={`${seg.len} dia(s) de ${ehLic ? 'licença' : 'férias'} — remova o período na lista para editar estes dias`}>
-                                  <span className={`font-black text-[7px] tracking-tight select-none ${ehLic ? 'text-violet-700' : 'text-sky-700'}`}>
-                                    {ehLic ? 'LICENÇA' : 'FÉRIAS'}
-                                  </span>
+                                    className={`p-0 border-r border-slate-200 text-center align-middle overflow-hidden ${ehLic ? 'bg-violet-100' : 'bg-sky-100'}`}
+                                    title={`${seg.len} dia(s) de ${ehLic ? `licença${motivoSeg ? ` (${motivoSeg})` : ''}` : 'férias'}`
+                                      + (diasComSigla.length ? ` · horas preservadas: ${diasComSigla.join(', ')}` : '')
+                                      + ` — remova o período na lista para editar estes dias`}>
+                                  <div className="flex flex-col items-center justify-center leading-[0.95] h-8 px-0.5 overflow-hidden">
+                                    <span className={`font-black text-[7px] tracking-tight select-none ${ehLic ? 'text-violet-700' : 'text-sky-700'}`}>
+                                      {ehLic ? 'LICENÇA' : 'FÉRIAS'}
+                                    </span>
+                                    {motivoSeg && (
+                                      <span className="text-[6px] font-bold text-violet-600 truncate w-full select-none">
+                                        {motivoSeg}
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
                               );
                             }
@@ -14866,6 +15004,8 @@ const imprimirRelatorioGeladeira = () => {
                             const fimSemana = ['SÁB', 'DOM'].includes(getDiaSemana(dataSelecionada.substring(0, 7), diaStr));
                             const sigla = dias[diaStr];
                             const semHerancaCelula = diasSemHerancaSet.has(diaStr);
+                            // 🆕 atestado parcial: empilha turno trabalhado + ATM
+                            const partesComposta = partesAtestadoParcial(sigla, DICIONARIO_SIGLAS_DASH);
                             let corLetra = 'text-slate-300'; let corFundo = '';
                             if (sigla) {
                               if (sigla === 'FE') { corLetra = 'text-cyan-700'; corFundo = 'bg-cyan-100'; }
@@ -14891,28 +15031,54 @@ const imprimirRelatorioGeladeira = () => {
                               <td key={i} className={`p-0 border-r border-slate-200 text-center ${
                                 semHerancaCelula ? 'bg-amber-100 ring-2 ring-inset ring-amber-400' : corFundo
                               }`}>
-                                <input
-                                  type="text"
-                                  key={`${nome}-${diaStr}-${sigla || 'vazio'}-${refreshChave}`}
-                                  defaultValue={sigla || ''}
-                                  maxLength={3}
-                                  onFocus={(e) => {
-                                    e.target.dataset.original = String(e.target.value || '').trim().toUpperCase();
-                                  }}
-                                  onBlur={(e) => {
-                                    const digitado = String(e.target.value || '').trim().toUpperCase();
-                                    if (digitado === e.target.dataset.original) return;
-                                    salvarEdicaoCelula(nome, diaStr, sigla, digitado);
-                                  }}
-                                  onKeyDown={moverFocoGrade}
-                                  placeholder="—"
-                                  className={`w-full h-8 text-center font-black text-xs bg-transparent cursor-text outline-none hover:brightness-95 placeholder:text-slate-300 ${
-                                    semHerancaCelula ? 'text-amber-700' : corLetra
-                                  }`}
-                                  title={semHerancaCelula
-                                    ? `${String(sigla || '').toUpperCase()} sem turno de origem — este dia soma 0h. Digite o turno real (D, N, M...) e marque a sigla novamente.`
-                                    : 'Digite a sigla e clique fora ou use as setas para navegar (salva automaticamente)'}
-                                />
+                                <div className="relative w-full h-8 group">
+                                  {partesComposta && (
+                                    <div className="absolute inset-0 flex flex-col items-center justify-center leading-[0.8] pointer-events-none group-focus-within:hidden">
+                                      <span className="text-[7px] font-black">{partesComposta[0]}</span>
+                                      <span className="text-[7px] font-black text-orange-600">ATM</span>
+                                    </div>
+                                  )}
+                                  <input
+                                    type="text"
+                                    key={`${nome}-${diaStr}-${sigla || 'vazio'}-${refreshChave}`}
+                                    defaultValue={sigla || ''}
+                                    maxLength={6}
+                                    onFocus={(e) => {
+                                      e.target.dataset.original = String(e.target.value || '').trim().toUpperCase();
+                                    }}
+                                    onBlur={(e) => {
+                                      const digitado = String(e.target.value || '').trim().toUpperCase();
+                                      if (digitado === e.target.dataset.original) return;
+                                      const especiais = ['FE', 'FA', 'ATM', 'F'];
+                                      const valido = !digitado
+                                        || especiais.includes(digitado)
+                                        || !!DICIONARIO_SIGLAS_DASH[digitado]
+                                        || ehAtestadoParcial(digitado, DICIONARIO_SIGLAS_DASH);
+                                      if (!valido) {
+                                        alert(
+                                          `Sigla "${digitado}" inválida.\n\nUse um turno ` +
+                                          `(${Object.keys(DICIONARIO_SIGLAS_DASH).join(', ')}), ` +
+                                          `${especiais.join(' / ')} ou <turno>ATM (ex.: DATM).`
+                                        );
+                                        e.target.value = sigla || '';
+                                        return;
+                                      }
+                                      salvarEdicaoCelula(nome, diaStr, sigla, digitado);
+                                    }}
+                                    onKeyDown={moverFocoGrade}
+                                    placeholder="—"
+                                    className={`absolute inset-0 w-full h-8 text-center font-black text-xs bg-transparent cursor-text outline-none hover:brightness-95 placeholder:text-slate-300 ${
+                                      partesComposta
+                                        ? 'text-transparent focus:text-slate-700 focus:bg-white'
+                                        : semHerancaCelula ? 'text-amber-700' : corLetra
+                                    }`}
+                                    title={semHerancaCelula
+                                      ? `${String(sigla || '').toUpperCase()} sem turno de origem — este dia soma 0h.`
+                                      : partesComposta
+                                      ? `${partesComposta[0]} + ATM (atestado parcial) — carga do plantão original mantida`
+                                      : 'Digite a sigla e clique fora ou use as setas para navegar (salva automaticamente)'}
+                                  />
+                                </div>
                               </td>
                             );
                           })}
@@ -15055,7 +15221,9 @@ const imprimirRelatorioGeladeira = () => {
                      </table>
                     {feriasMes.length > 0 && (
                       <div className="mt-4 p-3 bg-sky-50 border border-sky-200 rounded-lg">
-                        <h5 className="text-xs font-bold text-sky-700 uppercase mb-2">🗓️ Férias e licenças registradas neste mês — os plantões dos dias cobertos foram removidos da grade</h5>
+                        <h5 className="text-xs font-bold text-sky-700 uppercase mb-2">
+                          🗓️ Férias e licenças registradas neste mês — em FÉRIAS os plantões dos dias cobertos são removidos; em LICENÇA as horas são mantidas
+                        </h5>
                         <ul className="space-y-1">
                           {[...feriasMes]
                             .sort((a, b) => String(a.inicio).localeCompare(String(b.inicio)))
@@ -15139,6 +15307,7 @@ const imprimirRelatorioGeladeira = () => {
                      ).map(cfg => {
                        const totalEsp = horasCombinadasPessoa(cfg.dados?.nome || '');
                        const feriasEsp = diasDeFerias(cfg.dados?.nome || '');
+                       const motivoEsp = motivoLicencaPorDia(cfg.dados?.nome || '');
                        const semHerancaEsp = diasSemHeranca(cfg.dados);
                        return (
                          <div key={cfg.campo} className="mb-6">
@@ -15206,13 +15375,28 @@ const imprimirRelatorioGeladeira = () => {
                                  {construirSegmentos(feriasEsp, getDiasNoMes(dataSelecionada.substring(0, 7))).map((seg) => {
                                    if (seg.tipo === 'ferias' || seg.tipo === 'licenca') {
                                      const ehLic = seg.tipo === 'licenca';
+                                     const motivoSeg = ehLic ? motivosDoSegmento(motivoEsp, seg) : '';
+                                     const diasComSigla = ehLic
+                                       ? Array.from({ length: seg.len }, (_, k) => String(seg.inicio + k + 1).padStart(2, '0'))
+                                           .filter(dd => cfg.dados?.dias?.[dd])
+                                           .map(dd => `${dd}:${cfg.dados.dias[dd]}`)
+                                       : [];
                                      return (
                                        <td key={`${seg.tipo}-${seg.inicio}`} colSpan={seg.len}
-                                           className={`p-0 border-r border-slate-200 text-center align-middle ${ehLic ? 'bg-violet-100' : 'bg-sky-100'}`}
-                                           title={`${seg.len} dia(s) de ${ehLic ? 'licença' : 'férias'} — remova o período na lista para editar estes dias`}>
-                                         <span className={`font-black text-[7px] tracking-tight select-none ${ehLic ? 'text-violet-700' : 'text-sky-700'}`}>
-                                           {ehLic ? 'LICENÇA' : 'FÉRIAS'}
-                                         </span>
+                                           className={`p-0 border-r border-slate-200 text-center align-middle overflow-hidden ${ehLic ? 'bg-violet-100' : 'bg-sky-100'}`}
+                                           title={`${seg.len} dia(s) de ${ehLic ? `licença${motivoSeg ? ` (${motivoSeg})` : ''}` : 'férias'}`
+                                             + (diasComSigla.length ? ` · horas preservadas: ${diasComSigla.join(', ')}` : '')
+                                             + ` — remova o período na lista para editar estes dias`}>
+                                         <div className="flex flex-col items-center justify-center leading-[0.95] h-8 px-0.5 overflow-hidden">
+                                           <span className={`font-black text-[7px] tracking-tight select-none ${ehLic ? 'text-violet-700' : 'text-sky-700'}`}>
+                                             {ehLic ? 'LICENÇA' : 'FÉRIAS'}
+                                           </span>
+                                           {motivoSeg && (
+                                             <span className="text-[6px] font-bold text-violet-600 truncate w-full select-none">
+                                               {motivoSeg}
+                                             </span>
+                                           )}
+                                         </div>
                                        </td>
                                      );
                                    }
