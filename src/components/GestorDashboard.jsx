@@ -1469,20 +1469,88 @@ useEffect(() => {
     return catAtiva === 'Farmácia' ? [...quadro, 'Gerência de Farmácia'] : quadro;
   };
 
-  // Monta as opções do <select>, sem duplicar nome e sem quem já está na grade
+  // ===== IDENTIDADE DA LINHA DA ESCALA = NOME + MATRÍCULA =====
+  // Nome sozinho NÃO identifica: a mesma pessoa pode ter dois contratos
+  // (matrículas diferentes) e cada contrato é uma linha legítima na grade.
+  const identidadeLinha = (valor) => {
+    const limpo = String(valor ?? '')
+      .toUpperCase()
+      .replace(/\[[^\]]*\]/g, ' ')          // remove [ATESTADO], [EXTRA], [FALTOU]...
+      .replace(/\s+/g, ' ')
+      .trim();
+    const mat = (limpo.match(/(\d{3,})\s*$/) || [])[1] || '';
+    const nome = limpo
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^A-Z ]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { nome, matricula: mat.replace(/^0+/, '') };
+  };
+
+  // Rótulo canônico: "NOME MATRÍCULA" (mesmo padrão do importador).
+  // `matriculaForcada` permite gerar o rótulo de um contrato específico.
+  const rotuloServidor = (prof, matriculaForcada = '') => {
+    const nome = String(prof?.nome || '').trim().toUpperCase();
+    if (!nome) return '';
+    const mat = String(matriculaForcada || prof?.matricula || '').replace(/\D/g, '')
+      || (nome.match(/(\d{3,})\s*$/) || [])[1] || '';
+    return mat && !nome.includes(mat) ? `${nome} ${mat}` : nome;
+  };
+
+  // Um profissional com N matrículas gera N opções (N contratos).
+  // `matriculas` (array) tem prioridade; `matricula` (singular) é o fallback.
+  const opcoesDoProfissional = (prof) => {
+    const nome = String(prof?.nome || '').trim().toUpperCase();
+    if (!nome) return [];
+    const doCampo = Array.isArray(prof?.matriculas) ? prof.matriculas : [];
+    const lista = [...new Set(
+      [...doCampo, prof?.matricula]
+        .map(m => String(m ?? '').replace(/\D/g, ''))
+        .filter(Boolean)
+    )];
+    if (!lista.length) {
+      const doNome = (nome.match(/(\d{3,})\s*$/) || [])[1];
+      return [{ rotulo: nome, matricula: doNome || '' }];
+    }
+    // Se a matrícula já estiver colada no nome, não duplica
+    return lista.map(m => ({
+      rotulo: nome.includes(m) ? nome : `${nome} ${m}`,
+      matricula: m
+    }));
+  };
+
+  // Opções do <select>: uma entrada por CONTRATO, sem repetir e sem
+  // quem já está na grade com aquela matrícula.
   const opcoesServidor = (catAtiva, jaNaGrade) => {
     const permitidas = categoriasPermitidas(catAtiva);
+    const linhasNaGrade = Object.keys(jaNaGrade || {}).map(identidadeLinha);
+
+    // Bloqueia apenas quando é o MESMO contrato. Linha sem matrícula é
+    // ambígua (criada antes desta correção) e também bloqueia, para não
+    // gerar linha duplicada da mesma pessoa.
+    const contratoJaExiste = (nome, mat) => linhasNaGrade.some(l => {
+      if (l.nome !== nome) return false;
+      if (!l.matricula || !mat) return true;
+      return l.matricula === String(mat).replace(/^0+/, '');
+    });
+
     const vistos = new Set();
-    return (listaProfissionais || [])
+    const saida = [];
+    (listaProfissionais || [])
       .filter(p => p && p.nome && permitidas.includes(p.categoria))
-      .filter(p => !jaNaGrade?.[String(p.nome).toUpperCase()])
-      .filter(p => {
-        const chave = String(p.nome).toUpperCase();
-        if (vistos.has(chave)) return false;
-        vistos.add(chave);
-        return true;
-      })
-      .sort((a, b) => String(a.nome).localeCompare(String(b.nome), 'pt-BR'));
+      .forEach(prof => {
+        opcoesDoProfissional(prof).forEach(op => {
+          const id = identidadeLinha(op.rotulo);
+          if (!id.nome) return;
+          if (contratoJaExiste(id.nome, id.matricula)) return;
+          const chave = `${id.nome}|${id.matricula}`;
+          if (vistos.has(chave)) return;
+          vistos.add(chave);
+          saida.push({ id: prof.id, rotulo: op.rotulo, matricula: op.matricula, categoria: prof.categoria });
+        });
+      });
+
+    return saida.sort((a, b) => a.rotulo.localeCompare(b.rotulo, 'pt-BR'));
   };
 
   // Inicializa o formulário de auditoria parseando as respostas existentes
@@ -6946,7 +7014,15 @@ const imprimirRelatorioGeladeira = () => {
   // ===== CRIAR LINHA NA TABELA PRINCIPAL (placeholder com células vazias) =====
   const adicionarLinhaRegular = async (nomeProfissional) => {
     if (!nomeProfissional) return;
-    const buscaP = normalizarBuscaEscala(nomeProfissional);
+    // O rótulo já chega no padrão "NOME MATRÍCULA" (igual ao importador).
+    const nomeLinha = String(nomeProfissional || '').trim().toUpperCase();
+    const buscaP = normalizarBuscaEscala(nomeLinha);
+    // Se a matrícula não veio no rótulo, busca no cadastro pelo nome
+    const profBase = (listaProfissionais || []).find(
+      p => String(p.nome || '').trim().toUpperCase() === nomeLinha
+              || rotuloServidor(p) === nomeLinha
+    );
+    const matriculaLinha = String(profBase?.matricula || '').replace(/\D/g, '');
     const anoMes = dataSelecionada.substring(0, 7);
     const slug = getSlugCategoria(categoriaAtiva);
     const mesRef = doc(db, "escalas", slug, "meses", anoMes);
@@ -6967,7 +7043,8 @@ const imprimirRelatorioGeladeira = () => {
           categoria: SLUG_CATEGORIA[slug] || categoriaAtiva,
           data: `${anoMes}-01`,
           horario: "",
-          nome: nomeProfissional.toUpperCase(),
+          nome: nomeLinha,
+          matricula: matriculaLinha,
           sigla: "",       // célula vazia — a linha existe, os dias ficam a preencher
           status: "Confirmado",
           tipo: "plantonista",
@@ -14900,17 +14977,19 @@ const imprimirRelatorioGeladeira = () => {
                  </div>
                  {/* 🆕 Linha separada: Adicionar servidor colado à direita */}
                  <div className="flex justify-end mb-4">
-                   <select
-                     value=""
-                     onChange={(e) => adicionarLinhaRegular(e.target.value)}
-                     className="p-1.5 border border-slate-300 bg-white rounded-lg text-xs font-bold text-slate-700 outline-none focus:border-blue-500"
-                     title="Adicionar um servidor à grade (linha com células vazias)"
-                   >
-                     <option value="">＋ Adicionar servidor</option>
-                     {opcoesServidor(categoriaAtiva, plantoesDoMes).map((prof) => (
-                       <option key={prof.id} value={prof.nome}>{prof.nome}</option>
-                     ))}
-                   </select>
+                  <select
+                    value=""
+                    onChange={(e) => adicionarLinhaRegular(e.target.value)}
+                    className="p-1.5 border border-slate-300 bg-white rounded-lg text-xs font-bold text-slate-700 outline-none focus:border-blue-500"
+                    title="Adicionar um servidor à grade (linha com células vazias)"
+                  >
+                    <option value="">＋ Adicionar servidor</option>
+                    {opcoesServidor(categoriaAtiva, plantoesDoMes).map((op) => (
+                      <option key={`${op.id}-${op.matricula || 'sem'}`} value={op.rotulo}>
+                        {op.rotulo}
+                      </option>
+                    ))}
+                  </select>
                  </div>
 
                  {/* ===== ESCALA REGULAR ===== */}

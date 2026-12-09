@@ -5,6 +5,26 @@ import { useNavigate } from 'react-router-dom';
 import { Users, Search, ShieldCheck, AlertCircle, ArrowLeft, Loader2, Plus, X, UserPlus, Save, 
          Settings, UserX, UserCheck, Trash2 } from 'lucide-react';
 
+// ===== BACKFILL DE MATRÍCULAS =====
+// Fonte real da matrícula: nome com número colado nos slots da escala importada.
+const SLUGS_ESCALA = [
+  'medico', 'enfermeiro', 'tec-enfermagem', 'tec-hemodialise', 'fisioterapeuta',
+  'fonoaudiologo', 'nutricionista', 'psicologo', 'motorista', 'recepcao',
+  'central-nutricao', 'administrativo', 'farmacia'
+];
+
+const normNomeBF = (v) => String(v ?? '')
+  .toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/\[(EXTRA|FALTOU|ATESTADO|FERIAS|FÉRIAS|LICENCA|LICENÇA|SUBSTITUTO)\]/gi, ' ')
+  .replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+const matDoNomeBF = (v) => {
+  const m = String(v ?? '').match(/(\d{3,})\s*$/);
+  return m ? m[1] : '';
+};
+
+const normMatBF = (v) => String(v ?? '').replace(/\D/g, '').replace(/^0+/, '');
+
 const ModuloAdmin = ({ userProfile }) => {
   const navigate = useNavigate();
   
@@ -15,7 +35,7 @@ const ModuloAdmin = ({ userProfile }) => {
   
   // Estados do Formulário de Novo Registro
   const [novoProfissional, setNovoProfissional] = useState({
-    nome: '', categoria: '', conselho: 'Registro', numeroConselho: '', vinculo: 'PJ'
+    nome: '', categoria: '', conselho: 'Registro', numeroConselho: '', matricula: '', vinculo: 'PJ'
   });
   const [erroConselho, setErroConselho] = useState('');
   const [isSalvandoProfissional, setIsSalvandoProfissional] = useState(false);
@@ -28,6 +48,7 @@ const ModuloAdmin = ({ userProfile }) => {
   const [selectedUser, setSelectedUser] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [matriculaForm, setMatriculaForm] = useState('');
 
   // Filtros da Tabela de Profissionais
   const [filtroCategoria, setFiltroCategoria] = useState('Todas');
@@ -37,6 +58,146 @@ const ModuloAdmin = ({ userProfile }) => {
   const unidadesDisponiveis = [
     { instituicaoId: "hosp_municipal", instituicaoNome: "HMA", unidadeId: "uti_01", unidadeNome: "UTI Adulto" },
   ];
+
+  const [sincronizandoMat, setSincronizandoMat] = useState(false);
+
+  // Varre as escalas, extrai nome→matrícula e propaga para profissionais e usuarios.
+  // Idempotente: pode rodar quantas vezes quiser, só grava o que mudou.
+  const sincronizarMatriculas = async () => {
+    if (!window.confirm(
+      'Sincronizar matrículas a partir das escalas importadas?\n\n' +
+      'Isso grava o campo "matricula" em profissionais e em usuarios, ' +
+      'casando pelos nomes já existentes. Pode rodar novamente sem duplicar.'
+    )) return;
+
+    setSincronizandoMat(true);
+    try {
+      // 1. nome normalizado (sem número) → matrícula
+      // nome normalizado → Set de matrículas (a mesma pessoa pode ter 2 contratos)
+      const mapaMat = new Map();
+      for (const slug of SLUGS_ESCALA) {
+        let snapMeses;
+        try {
+          snapMeses = await getDocs(collection(db, 'escalas', slug, 'meses'));
+        } catch { continue; }              // slug sem subcoleção: ignora
+        snapMeses.forEach(m => {
+          const dias = m.data().dias || {};
+          Object.values(dias).forEach(turnos => {
+            Object.values(turnos || {}).forEach(t => {
+              const nome = String(t?.nome || '');
+              const mat = matDoNomeBF(nome);
+              if (!mat) return;
+              const chave = normNomeBF(nome);
+              if (!chave) return;
+              if (!mapaMat.has(chave)) mapaMat.set(chave, new Set());
+              mapaMat.get(chave).add(mat);
+            });
+          });
+        });
+      }
+
+      // 2. profissionais: casa por nome exato (a fonte é a mesma string)
+      const snapProf = await getDocs(collection(db, 'profissionais'));
+      const alvosProf = [];
+      const semMatch = [];
+      snapProf.forEach(d => {
+        const p = d.data();
+        const set = mapaMat.get(normNomeBF(p.nome));
+        if (!set || !set.size) { semMatch.push(p.nome); return; }
+
+        const daEscala = [...set];
+        const jaGravadas = [...new Set(
+          [...(Array.isArray(p.matriculas) ? p.matriculas : []), p.matricula]
+            .map(normMatBF).filter(Boolean)
+        )];
+        const falta = daEscala.filter(m => !jaGravadas.includes(normMatBF(m)));
+        if (!falta.length) return;
+
+        alvosProf.push({
+          id: d.id,
+          nome: p.nome,
+          conselho: normMatBF(p.numeroConselho),
+          matricula: daEscala[0],      // compatibilidade com o campo singular
+          matriculas: daEscala         // 🆕 todas: um contrato por matrícula
+        });
+      });
+
+      // 3. usuarios: casa por numeroConselho normalizado (sem zeros à esquerda)
+      const snapUsers = await getDocs(collection(db, 'usuarios'));
+      const usuariosPorConselho = new Map();
+      snapUsers.forEach(d => {
+        const u = d.data();
+        const c = normMatBF(u.numeroConselho);
+        if (!c) return;
+        if (!usuariosPorConselho.has(c)) usuariosPorConselho.set(c, []);
+        usuariosPorConselho.get(c).push({
+          id: d.id,
+          nome: u.nome,
+          matricula: u.matricula,
+          matriculas: u.matriculas        // 🆕 sem isso, jaTem ignora a lista
+        });
+      });
+
+      const alvosUser = [];
+      alvosProf.forEach(a => {
+        const lista = usuariosPorConselho.get(a.conselho) || [];
+        // só grava se houver UM usuário com aquele conselho — evita cadastro errado
+        if (lista.length !== 1) return;
+
+        // Matrículas que o login já tem: singular + lista, normalizadas
+        const jaTem = [...new Set(
+          [...(Array.isArray(lista[0].matriculas) ? lista[0].matriculas : []), lista[0].matricula]
+            .map(normMatBF).filter(Boolean)
+        )];
+
+        // Só grava o que falta — preserva o que já está lá
+        const faltaUser = a.matriculas.filter(m => !jaTem.includes(normMatBF(m)));
+        if (!faltaUser.length) return;
+
+        // Mantém a matrícula singular existente (não troca por outra do array)
+        alvosUser.push({
+          id: lista[0].id,
+          matricula: String(lista[0].matricula || '').trim() || a.matriculas[0],
+          matriculas: [...new Set([...jaTem, ...a.matriculas.map(normMatBF)])]
+        });
+      });
+
+      // 4. grava em lotes de 400 (limite do Firestore é 500)
+      const gravar = async (colecao, lista) => {
+        let n = 0;
+        for (let i = 0; i < lista.length; i += 400) {
+          const batch = writeBatch(db);
+          lista.slice(i, i + 400).forEach(x =>
+            batch.update(doc(db, colecao, x.id), {
+              matricula: x.matricula,
+              matriculas: x.matriculas || [x.matricula]
+            })
+          );
+          await batch.commit();
+          n += Math.min(400, lista.length - i);
+        }
+        return n;
+      };
+
+      const nProf = await gravar('profissionais', alvosProf);
+      const nUser = await gravar('usuarios', alvosUser);
+
+      alert(
+        `Sincronização concluída.\n\n` +
+        `Escalas lidas: ${mapaMat.size} nomes com matrícula\n` +
+        `profissionais atualizados: ${nProf}\n` +
+        `usuarios atualizados: ${nUser}\n` +
+        (semMatch.length
+          ? `\nSem correspondência na escala (${semMatch.length}): ${semMatch.slice(0, 8).join(', ')}${semMatch.length > 8 ? '…' : ''}`
+          : '')
+      );
+    } catch (e) {
+      console.error('Erro ao sincronizar matrículas:', e);
+      alert('Erro ao sincronizar matrículas. Veja o console.');
+    } finally {
+      setSincronizandoMat(false);
+    }
+  };
 
   // ------------------------------------------------------------------
   // 1. CARREGAMENTO EM TEMPO REAL DA COLEÇÃO "profissionais"
@@ -122,11 +283,12 @@ const ModuloAdmin = ({ userProfile }) => {
         ...novoProfissional,
         cadastradoEm: new Date().toISOString(),
         status: 'Ativo',
+        matricula: String(novoProfissional.matricula || '').replace(/\D/g, ''),
         vinculos: [] // Nasce sem vínculos
       });
       
       alert(`✅ ${novoProfissional.nome} cadastrado com sucesso!`);
-      setNovoProfissional({ nome: '', categoria: '', conselho: 'Registro', numeroConselho: '', vinculo: 'PJ' });
+      setNovoProfissional({ nome: '', categoria: '', conselho: 'Registro', numeroConselho: '', matricula: '', vinculo: 'PJ' });
     } catch (error) {
       console.error("Erro ao salvar profissional:", error);
       alert("❌ Erro ao salvar na base de dados.");
@@ -143,66 +305,121 @@ const ModuloAdmin = ({ userProfile }) => {
     setIsModalOpen(true);
   };
 
-const handleAtribuirVinculo = async (e) => {
+  const handleAtribuirVinculo = async (e) => {
     e.preventDefault();
     setIsUpdating(true);
-    
+
     const formData = new FormData(e.target);
     const unidadeIndex = formData.get("unidadeIndex");
     const cargoLocal = formData.get("cargoLocal");
-    
-    const unidadeSelecionada = unidadesDisponiveis[unidadeIndex];
-    
-    const novoVinculo = {
-      ...unidadeSelecionada,
-      perfil: cargoLocal 
-    };
+    // Matrícula: só dígitos. Campo vazio não apaga nada, apenas não grava.
+    const matricula = String(formData.get("matricula") || '').replace(/\D/g, '').slice(0, 10);
+
+    const unidadeSelecionada = unidadesDisponiveis?.[unidadeIndex];
+
+    if (!unidadeSelecionada) {
+      alert("Selecione a unidade antes de confirmar.");
+      setIsUpdating(false);
+      return;
+    }
+
+    const novoVinculo = { ...unidadeSelecionada, perfil: cargoLocal };
+
+    // Um profissional pode ter dois contratos (matrículas diferentes): o campo
+    // singular guarda a última editada e `matriculas` acumula todas.
+    const camposMatricula = matricula
+      ? { matricula, matriculas: arrayUnion(matricula) }
+      : {};
+
+    const normalizaNomeAdmin = (v) => String(v ?? '')
+      .toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim();
 
     try {
-      // 🛡️ Inicializa a transação atômica (Lote)
       const batch = writeBatch(db);
 
-      // 1. Prepara a atualização na coleção 'profissionais'
-      const profRef = doc(db, "profissionais", selectedUser.id); 
-      batch.update(profRef, {
-        vinculos: arrayUnion(novoVinculo)
+      // 1. Profissional: vínculo + matrícula (fonte gerencial da escala)
+      batch.update(doc(db, "profissionais", selectedUser.id), {
+        vinculos: arrayUnion(novoVinculo),
+        ...camposMatricula
       });
 
-      // 2. 🔍 BUSCA CEGA PELO CONSELHO (A sua âncora de ouro)
-      const conselhoString = String(selectedUser.numeroConselho);
-      console.log("🔍 Procurando usuário na portaria com o Conselho:", conselhoString);
+      // 2. Busca do login pelo conselho (a âncora que já existia)
+      const conselhoString = String(selectedUser.numeroConselho || '').trim();
+      let docsConselho = [];
+      let userDocAchado = null;
+      let avisoMultiplos = '';
 
-      const q = query(
-        collection(db, "usuarios"), 
-        where("numeroConselho", "==", conselhoString)
-      );
-      
-      const querySnapshot = await getDocs(q);
+      if (conselhoString) {
+        const snapExato = await getDocs(query(
+          collection(db, "usuarios"),
+          where("numeroConselho", "==", conselhoString)
+        ));
+        docsConselho = snapExato.docs;
 
-      if (!querySnapshot.empty) {
-        // ACHOU O USUÁRIO NA PORTARIA!
-        const userDoc = querySnapshot.docs[0];
-        const userRef = doc(db, "usuarios", userDoc.id);
-        
-        // 3. 💉 SUTURA CRÍTICA: Prepara a atualização na coleção 'usuarios'
-        batch.update(userRef, {
-          vinculos: arrayUnion(unidadeSelecionada.unidadeNome),
-          perfil: cargoLocal
-        });
-        
-        // 4. Executa TODAS as gravações de uma vez só!
-        await batch.commit();
-        alert(`Vínculo e Acesso liberados com sucesso para ${selectedUser.nome}!`);
-        
+        // O mesmo CPF pode estar gravado com e sem zeros à esquerda
+        // ("03647747203" × "3647747203"). Se a busca exata falhar, tenta a variante.
+        if (!docsConselho.length) {
+          const semZeros = conselhoString.replace(/^0+/, '');
+          const comZeros = semZeros.padStart(11, '0');
+          for (const variante of [...new Set([semZeros, comZeros])]) {
+            if (!variante || variante === conselhoString) continue;
+            const alt = await getDocs(query(
+              collection(db, "usuarios"),
+              where("numeroConselho", "==", variante)
+            ));
+            if (!alt.empty) { docsConselho = alt.docs; break; }
+          }
+        }
       } else {
-        // Se não achou na portaria, comita APENAS o vínculo gerencial do profissional
-        await batch.commit();
+        console.warn('[SYS4U] Profissional sem numeroConselho — não é possível localizar o login.');
+      }
+
+      // 🛡️ Desempate por nome: com mais de um cadastro no mesmo conselho, só
+      // atualiza quando o nome compatibiliza. Sem isso, o primeiro doc pode ser
+      // de outra pessoa e a matrícula iria para o cadastro errado.
+      if (docsConselho.length === 1) {
+        userDocAchado = docsConselho[0];
+      } else if (docsConselho.length > 1) {
+        const nomeAlvo = normalizaNomeAdmin(selectedUser.nome);
+        userDocAchado = docsConselho.find(d => {
+          const n = normalizaNomeAdmin(d.data().nome);
+          if (!n || !nomeAlvo) return false;
+          return n === nomeAlvo || n.startsWith(nomeAlvo + ' ') || nomeAlvo.startsWith(n + ' ');
+        }) || null;
+
+        if (!userDocAchado) {
+          avisoMultiplos =
+            `Existem ${docsConselho.length} cadastros com o conselho ${conselhoString} e nenhum ` +
+            `com nome compatível com "${selectedUser.nome}". O vínculo e a matrícula foram salvos ` +
+            `no profissional, mas NÃO em nenhum login — ajuste manualmente.`;
+        }
+      }
+
+      // 3. Sutura: vínculo + perfil + matrícula no documento de login
+      if (userDocAchado) {
+        batch.update(doc(db, "usuarios", userDocAchado.id), {
+          vinculos: arrayUnion(unidadeSelecionada.unidadeNome),
+          perfil: cargoLocal,
+          ...camposMatricula
+        });
+      }
+
+      await batch.commit();
+
+      if (userDocAchado) {
+        alert(`Vínculo e Acesso liberados com sucesso para ${selectedUser.nome}!`);
+      } else {
         console.warn("❌ Erro de Ligação: Usuário não achado na coleção 'usuarios'.");
-        alert("O vínculo foi salvo no painel, mas não achamos o login dele para abrir a porta. Peça para ele fazer o cadastro inicial.");
+        alert(avisoMultiplos || (
+          "O vínculo e a matrícula foram salvos no cadastro do profissional, mas não achamos " +
+          "o login dele para abrir a porta. Quando ele fizer o cadastro inicial, a matrícula " +
+          "será herdada automaticamente."
+        ));
       }
 
       setIsModalOpen(false);
-      
+
     } catch (error) {
       console.error("Erro ao atualizar vínculo:", error);
       alert("Erro ao atribuir vínculo. Verifique sua conexão e o console.");
@@ -297,6 +514,14 @@ const handleAtribuirVinculo = async (e) => {
     }
   };
 
+  // Ao abrir o modal, carrega a matrícula já gravada.
+  // `profissionais.nome` é limpo (sem número), então não há o que extrair do nome:
+  // o campo começa vazio até o backfill ou o preenchimento manual.
+  useEffect(() => {
+    if (!isModalOpen || !selectedUser) return;
+    setMatriculaForm(String(selectedUser.matricula || '').trim());
+  }, [isModalOpen, selectedUser]);
+
   return (
     <div className="max-w-7xl mx-auto pb-12">
       {/* Cabeçalho */}
@@ -372,21 +597,36 @@ const handleAtribuirVinculo = async (e) => {
               </select>
             </div>
 
-            {/* Campo: Registro */}
+            {/* Campo: Registro (conselho) */}
             <div className="relative">
-              <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">  {exigeConselho ? (novoProfissional.conselho || 'Registro') : 'Matrícula'}</label>
-              <input 
+              <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                {novoProfissional.conselho || 'Registro'}
+              </label>
+              <input
                 type="text" required={exigeConselho} value={novoProfissional.numeroConselho}
                 onChange={(e) => setNovoProfissional({...novoProfissional, numeroConselho: e.target.value.replace(/[^0-9A-Za-z/-]/g, '').toUpperCase()})}
                 onBlur={handleBlurConselho}
                 className={`w-full p-3 bg-slate-50 border ${erroConselho ? 'border-red-500 focus:border-red-500' : 'border-slate-200 focus:border-emerald-500'} rounded-xl text-sm font-bold outline-none transition-colors`}
-                placeholder={exigeConselho ? "Somente Números" : "Matrícula (opcional)"}
+                placeholder={exigeConselho ? "Somente Números" : "Opcional"}
               />
               {erroConselho && (
                 <p className="absolute -bottom-5 left-0 text-[10px] font-bold text-red-500 flex items-center gap-1">
                   <AlertCircle size={12} /> {erroConselho}
                 </p>
               )}
+            </div>
+
+            {/* 🆕 Campo: Matrícula — chave de identidade na escala */}
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Matrícula</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={novoProfissional.matricula || ''}
+                onChange={(e) => setNovoProfissional({...novoProfissional, matricula: e.target.value.replace(/\D/g, '').slice(0, 10)})}
+                className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:border-emerald-500 outline-none transition-colors"
+                placeholder="Ex.: 17267"
+              />
             </div>
 
             {/* Campo: Contrato */}
@@ -474,7 +714,17 @@ const handleAtribuirVinculo = async (e) => {
                   className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-700 focus:border-emerald-500 outline-none transition-colors"
                 />
               </div>
-              
+
+         <button
+          onClick={sincronizarMatriculas}
+          disabled={sincronizandoMat}
+          className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold rounded-lg flex items-center gap-1.5"
+          title="Lê as matrículas das escalas importadas e grava em profissionais e usuarios"
+        >
+          {sincronizandoMat ? <Loader2 size={14} className="animate-spin" /> : null}
+          {sincronizandoMat ? 'Sincronizando…' : 'Sincronizar matrículas'}
+        </button>
+
             </div>
             
             {/* Resumo Rápido do Filtro */}
@@ -600,7 +850,7 @@ const handleAtribuirVinculo = async (e) => {
                 <X size={24} />
               </button>
             </div>
-            
+
             <form onSubmit={handleAtribuirVinculo} className="p-6 space-y-4">
               <div>
                 <label className="block text-sm font-bold text-slate-700 mb-1">Selecione o Hospital / Setor</label>
@@ -613,16 +863,34 @@ const handleAtribuirVinculo = async (e) => {
                 </select>
               </div>
 
+              {/* 🆕 MATRÍCULA — chave de identidade do servidor na escala */}
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-1">Matrícula funcional</label>
+                <input
+                  name="matricula"
+                  value={matriculaForm}
+                  onChange={(e) => setMatriculaForm(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="Ex.: 17267"
+                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none font-medium tracking-wide"
+                />
+                <p className="text-[10px] text-slate-500 mt-2 font-medium">
+                  É a mesma matrícula que aparece na escala, colada ao fim do nome. Sem ela, o
+                  reconhecimento no login depende só do nome — e uma grafia diferente bloqueia o acesso.
+                </p>
+              </div>
+
               <div>
                 <label className="block text-sm font-bold text-slate-700 mb-1">Cargo de Atuação nesta Unidade</label>
                 <select name="cargoLocal" required defaultValue="" className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none cursor-pointer font-medium">
                   <option value="" disabled>Selecione o cargo do profissional...</option>
-                  
+
                   {/* Equipe Médica */}
                   <option value="Médico">Médico (Plantonista/Diarista)</option>
                   <option value="Nefrologista">Nefrologista</option>
                   <option value="RT Médico">RT Médico (Coordenador)</option>
-                  
+
                   {/* Equipe Assistencial Multi */}
                   <option value="Enfermeiro">Enfermeiro</option>
                   <option value="Téc. em Enf.">Téc. em Enf.</option>
@@ -630,13 +898,13 @@ const handleAtribuirVinculo = async (e) => {
                   <option value="Nutricionista">Nutricionista</option>
                   <option value="Fonoaudiólogo">Fonoaudiólogo</option>
                   <option value="Psicólogo">Psicólogo</option>
-                  
+
                   {/* Chefias e Coordenações */}
                   <option value="Gerente de Enfermagem">Gerente de Enfermagem</option>
                   <option value="RT da Fisioterapia">RT da Fisioterapia</option>
                   <option value="CCIH UTI">CCIH UTI</option>
                   <option value="CCIH Geral">CCIH Geral</option>
-                  
+
                   {/* Gestão e Administrativo */}
                   <option value="Diretor Administrativo">Diretor Administrativo</option>
                   <option value="Recepção">Recepção</option>
@@ -645,7 +913,7 @@ const handleAtribuirVinculo = async (e) => {
                   <option value="Administrativo">Administrativo</option>
                   <option value="Farmácia">Farmácia</option>
                   <option value="Gerência de Farmácia">Gerência de Farmácia</option>
-                  
+
                   {/* TI / Suporte */}
                   <option value="Desenvolvedor">Desenvolvedor do Sistema</option>
                 </select>
@@ -653,7 +921,7 @@ const handleAtribuirVinculo = async (e) => {
               </div>
 
               <div className="pt-4 border-t border-slate-100 mt-2">
-                <button 
+                <button
                   type="submit" disabled={isUpdating}
                   className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-3 px-4 rounded-xl transition-colors flex items-center justify-center gap-2"
                 >
@@ -664,6 +932,7 @@ const handleAtribuirVinculo = async (e) => {
           </div>
         </div>
       )}
+
     </div>
   );
 };

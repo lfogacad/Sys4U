@@ -113,6 +113,75 @@ const dataParaExibicao = (iso) => {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s.split('-').reverse().join('/') : s;
 };
 
+// =========================================================================
+// IDENTIDADE FORTE: MATRÍCULA + NOME COM TOLERÂNCIA DE GRAFIA
+// O importador cola a matrícula no fim do nome ("JOSE CARLOS INACIO TEXEIRA
+// 17267"). Ela sobrevive a erro de digitação do nome — é a chave determinística.
+// =========================================================================
+const extrairMatriculaDeNome = (v) => {
+  const m = String(v ?? '').match(/(\d{3,})\s*$/);
+  return m ? m[1] : '';
+};
+
+const normalizarMatricula = (v) =>
+  String(v ?? '').replace(/\D/g, '').replace(/^0+/, '');
+
+const PARTICULAS = new Set(['DE', 'DA', 'DO', 'DAS', 'DOS', 'E']);
+
+const tokensNome = (nomeNormalizado) =>
+  String(nomeNormalizado || '').split(' ').filter(t => t && !PARTICULAS.has(t));
+
+// Distância de edição — sem dependência externa
+const distanciaEdicao = (a, b) => {
+  if (a === b) return 0;
+  const m = a.length, n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  let anterior = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    const atual = [i];
+    for (let j = 1; j <= n; j++) {
+      const custo = a[i - 1] === b[j - 1] ? 0 : 1;
+      atual[j] = Math.min(anterior[j] + 1, atual[j - 1] + 1, anterior[j - 1] + custo);
+    }
+    anterior = atual;
+  }
+  return anterior[n];
+};
+
+// Token equivalente tolerando erro do Excel:
+// TEXEIRA × TEIXEIRA (1 letra) · INACIO × INÁCIO (acento já normalizado)
+const tokensEquivalentes = (a, b) => {
+  if (a === b) return true;
+  const menor = Math.min(a.length, b.length);
+  if (menor <= 3) return false;          // iniciais/siglas exigem exatidão
+  const dist = distanciaEdicao(a, b);
+  return menor >= 8 ? dist <= 2 : dist <= 1;
+};
+
+// Nome compatível: TODOS os tokens do nome menor têm correspondente no maior,
+// ignorando partículas (DE/DA/DO...) e tolerando 1–2 letras de erro.
+const nomesCompativeis = (a, b) => {
+  const ta = tokensNome(a), tb = tokensNome(b);
+  if (!ta.length || !tb.length) return false;
+  const [curto, longo] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  const usados = new Set();
+  for (const t of curto) {
+    const idx = longo.findIndex((u, i) => !usados.has(i) && tokensEquivalentes(t, u));
+    if (idx === -1) return false;
+    usados.add(idx);
+  }
+  return true;
+};
+
+// Quanto dois nomes se parecem (0 a 1) — usado só no diagnóstico da mensagem
+const pontuacaoNome = (a, b) => {
+  const ta = tokensNome(a), tb = tokensNome(b);
+  if (!ta.length || !tb.length) return 0;
+  const acertos = ta.filter(t => tb.some(u => tokensEquivalentes(t, u))).length;
+  return acertos / Math.max(ta.length, tb.length);
+};
+
 export const verificarCatraca = async (userProfile) => {
   if (!userProfile || !userProfile.nome) {
     return { liberado: false, motivo: "Perfil incompleto. Entre em contato com a administração." };
@@ -150,6 +219,17 @@ export const verificarCatraca = async (userProfile) => {
 
   const uidUsuario = userProfile.uid || null;
   const nomeBanco  = normalizarNome(userProfile.nome);
+  // Matrícula do usuário: campo próprio (preferencial) ou colada no nome.
+  // `usuarios.vinculos` é array de STRINGS ("UTI Adulto"), então não tem
+  // matrícula por vínculo — o topo do documento é a fonte.
+  const matriculasUsuario = [...new Set([
+    normalizarMatricula(userProfile.matricula),
+    normalizarMatricula(extrairMatriculaDeNome(userProfile.nome)),
+  ].filter(Boolean))];
+
+  // Nomes vistos nos plantões de hoje/ontem — usados no diagnóstico da negativa
+  const nomesNaEscala = new Set();
+  const divergenciasIdentidade = [];
 
   // Monta todas as combinações escala × mês. Ex.: técnico de enfermagem em
   // novembro → tec-enfermagem/2026-11, tec-enfermagem/2026-10,
@@ -178,18 +258,45 @@ export const verificarCatraca = async (userProfile) => {
           // Considera apenas ONTEM e HOJE (mesmo critério da versão antiga)
           if (dataTurno !== dataHojeStr && dataTurno !== dataOntemStr) return;
 
-          // Prioridade de match: UID (chave forte) → NOME normalizado
+          const nomeTurnoBruto = String(turno.nome || '');
+          if (nomeTurnoBruto) nomesNaEscala.add(nomeTurnoBruto);
+
+          // Cascata de identidade: UID → MATRÍCULA → NOME exato → NOME tolerante
           let corresponde = false;
 
-          // 1) UID — quando o campo estiver preenchido no turno
+          // 1) UID — chave absoluta, quando preenchido no slot
           if (uidUsuario && turno.uid && String(turno.uid) === String(uidUsuario)) {
             corresponde = true;
           }
 
-          // 2) NOME normalizado — normalizarNome já remove a matrícula
-          //    que o importador cola no final do nome.
-          if (!corresponde && turno.nome) {
-            corresponde = nomesCorrespondem(nomeBanco, normalizarNome(turno.nome));
+          // 2) MATRÍCULA — imune a erro de grafia do nome (TEXEIRA × TEIXEIRA).
+          //    Exige nomes minimamente compatíveis: matrícula sozinha não libera
+          //    acesso, para o caso de matrícula repetida em outro cadastro.
+          if (!corresponde && matriculasUsuario.length && nomeTurnoBruto) {
+            const matTurno = normalizarMatricula(extrairMatriculaDeNome(nomeTurnoBruto));
+            if (matTurno && matriculasUsuario.includes(matTurno)) {
+              const nomeTurnoNorm = normalizarNome(nomeTurnoBruto);
+              const nomeBate = nomesCorrespondem(nomeBanco, nomeTurnoNorm)
+                || nomesCompativeis(nomeBanco, nomeTurnoNorm);
+              if (nomeBate) {
+                corresponde = true;
+              } else if (!divergenciasIdentidade.length) {
+                divergenciasIdentidade.push(
+                  `matrícula ${matTurno} está na escala como "${nomeTurnoBruto}", ` +
+                  `mas seu cadastro é "${userProfile.nome}"`
+                );
+              }
+            }
+          }
+
+          // 3) NOME exato normalizado → 4) NOME com tolerância (DE/DA, 1–2 letras)
+          if (!corresponde && nomeTurnoBruto) {
+            const nomeTurnoNorm = normalizarNome(nomeTurnoBruto);
+            if (nomesCorrespondem(nomeBanco, nomeTurnoNorm)) {
+              corresponde = true;
+            } else if (nomesCompativeis(nomeBanco, nomeTurnoNorm)) {
+              corresponde = true;
+            }
           }
 
           if (!corresponde) return;
@@ -208,6 +315,28 @@ export const verificarCatraca = async (userProfile) => {
     } else if (turnosAchados.length > 0) {
       return { liberado: false, motivo: `Acesso Negado: Plantão detectado, porém fora da janela de tolerância (-1h a +1h). Turnos: ${turnosAchados.join(', ')}` };
     } else {
+      // Matrícula encontrada, mas nome divergente
+      if (divergenciasIdentidade.length > 0) {
+        return {
+          liberado: false,
+          motivo: `Acesso Negado: encontramos sua matrícula na escala, porém com nome divergente — ${divergenciasIdentidade[0]}. Comunique a coordenação para corrigir o cadastro.`
+        };
+      }
+
+      // Nome parecido na escala de hoje/ontem (provável erro de grafia)
+      const sugestao = [...nomesNaEscala]
+        .filter(Boolean)
+        .map(bruto => ({ bruto, norm: normalizarNome(bruto) }))
+        .filter(({ norm }) => norm && norm !== nomeBanco)
+        .sort((a, b) => pontuacaoNome(nomeBanco, b.norm) - pontuacaoNome(nomeBanco, a.norm))[0];
+
+      if (sugestao && pontuacaoNome(nomeBanco, sugestao.norm) >= 0.6) {
+        return {
+          liberado: false,
+          motivo: `Acesso Negado: não encontramos seu plantão hoje. Existe na escala de hoje/ontem o nome "${sugestao.bruto}", parecido com o do seu cadastro (${userProfile.nome}). Provável divergência de grafia — comunique a coordenação.`
+        };
+      }
+
       return { liberado: false, motivo: "Acesso Negado: Você não possui plantão escalado ou ativo no momento." };
     }
   } catch (error) {
