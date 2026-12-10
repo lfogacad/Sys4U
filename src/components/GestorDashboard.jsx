@@ -1470,64 +1470,65 @@ useEffect(() => {
   };
 
   // ===== IDENTIDADE DA LINHA DA ESCALA = NOME + MATRÍCULA =====
-  // Nome sozinho NÃO identifica: a mesma pessoa pode ter dois contratos
-  // (matrículas diferentes) e cada contrato é uma linha legítima na grade.
+  // A mesma pessoa pode ter dois contratos (matrículas diferentes) e cada
+  // contrato é uma linha legítima. O nome NUNCA carrega dois números.
+
+  // Base do nome sem nenhum dígito:
+  // "LUCIANO FOGAÇA DIAS 108278" → "LUCIANO FOGAÇA DIAS"
+  const nomeBaseServidor = (nome) => String(nome || '')
+    .toUpperCase()
+    .replace(/\d+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   const identidadeLinha = (valor) => {
     const limpo = String(valor ?? '')
       .toUpperCase()
-      .replace(/\[[^\]]*\]/g, ' ')          // remove [ATESTADO], [EXTRA], [FALTOU]...
+      .replace(/\[[^\]]*\]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     const mat = (limpo.match(/(\d{3,})\s*$/) || [])[1] || '';
-    const nome = limpo
-      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^A-Z ]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return { nome, matricula: mat.replace(/^0+/, '') };
+    return {
+      nome: nomeBaseServidor(limpo).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim(),
+      matricula: mat.replace(/^0+/, '')
+    };
   };
 
-  // Rótulo canônico: "NOME MATRÍCULA" (mesmo padrão do importador).
-  // `matriculaForcada` permite gerar o rótulo de um contrato específico.
+  // Rótulo canônico "NOME MATRÍCULA" — sempre uma matrícula só.
   const rotuloServidor = (prof, matriculaForcada = '') => {
-    const nome = String(prof?.nome || '').trim().toUpperCase();
-    if (!nome) return '';
+    const base = nomeBaseServidor(prof?.nome);
+    if (!base) return '';
     const mat = String(matriculaForcada || prof?.matricula || '').replace(/\D/g, '')
-      || (nome.match(/(\d{3,})\s*$/) || [])[1] || '';
-    return mat && !nome.includes(mat) ? `${nome} ${mat}` : nome;
+      || (String(prof?.nome || '').match(/(\d{3,})\s*$/) || [])[1] || '';
+    return mat ? `${base} ${mat}` : base;
   };
 
   // Um profissional com N matrículas gera N opções (N contratos).
-  // `matriculas` (array) tem prioridade; `matricula` (singular) é o fallback.
   const opcoesDoProfissional = (prof) => {
-    const nome = String(prof?.nome || '').trim().toUpperCase();
-    if (!nome) return [];
+    const base = nomeBaseServidor(prof?.nome);
+    if (!base) return [];
+
     const doCampo = Array.isArray(prof?.matriculas) ? prof.matriculas : [];
     const lista = [...new Set(
       [...doCampo, prof?.matricula]
         .map(m => String(m ?? '').replace(/\D/g, ''))
         .filter(Boolean)
     )];
+
     if (!lista.length) {
-      const doNome = (nome.match(/(\d{3,})\s*$/) || [])[1];
-      return [{ rotulo: nome, matricula: doNome || '' }];
+      const doNome = (String(prof?.nome || '').match(/(\d{3,})\s*$/) || [])[1] || '';
+      return [{ rotulo: doNome ? `${base} ${doNome}` : base, matricula: doNome }];
     }
-    // Se a matrícula já estiver colada no nome, não duplica
-    return lista.map(m => ({
-      rotulo: nome.includes(m) ? nome : `${nome} ${m}`,
-      matricula: m
-    }));
+    return lista.map(m => ({ rotulo: `${base} ${m}`, matricula: m }));
   };
 
-  // Opções do <select>: uma entrada por CONTRATO, sem repetir e sem
-  // quem já está na grade com aquela matrícula.
+  // Opções do <select>: uma entrada por CONTRATO, sem repetir e sem quem já
+  // está na grade com aquela matrícula.
   const opcoesServidor = (catAtiva, jaNaGrade) => {
     const permitidas = categoriasPermitidas(catAtiva);
     const linhasNaGrade = Object.keys(jaNaGrade || {}).map(identidadeLinha);
 
-    // Bloqueia apenas quando é o MESMO contrato. Linha sem matrícula é
-    // ambígua (criada antes desta correção) e também bloqueia, para não
-    // gerar linha duplicada da mesma pessoa.
     const contratoJaExiste = (nome, mat) => linhasNaGrade.some(l => {
       if (l.nome !== nome) return false;
       if (!l.matricula || !mat) return true;
@@ -1546,7 +1547,7 @@ useEffect(() => {
           const chave = `${id.nome}|${id.matricula}`;
           if (vistos.has(chave)) return;
           vistos.add(chave);
-          saida.push({ id: prof.id, rotulo: op.rotulo, matricula: op.matricula, categoria: prof.categoria });
+          saida.push({ id: prof.id, rotulo: op.rotulo, matricula: op.matricula });
         });
       });
 
@@ -7014,18 +7015,34 @@ const imprimirRelatorioGeladeira = () => {
   // ===== CRIAR LINHA NA TABELA PRINCIPAL (placeholder com células vazias) =====
   const adicionarLinhaRegular = async (nomeProfissional) => {
     if (!nomeProfissional) return;
-    // O rótulo já chega no padrão "NOME MATRÍCULA" (igual ao importador).
-    const nomeLinha = String(nomeProfissional || '').trim().toUpperCase();
-    const buscaP = normalizarBuscaEscala(nomeLinha);
-    // Se a matrícula não veio no rótulo, busca no cadastro pelo nome
-    const profBase = (listaProfissionais || []).find(
-      p => String(p.nome || '').trim().toUpperCase() === nomeLinha
-              || rotuloServidor(p) === nomeLinha
-    );
-    const matriculaLinha = String(profBase?.matricula || '').replace(/\D/g, '');
     const anoMes = dataSelecionada.substring(0, 7);
     const slug = getSlugCategoria(categoriaAtiva);
     const mesRef = doc(db, "escalas", slug, "meses", anoMes);
+
+    // 1. Resolve o cadastro a partir do rótulo recebido (que já traz a matrícula)
+    let base = nomeBaseServidor(nomeProfissional);
+    const matDoRotulo = identidadeLinha(nomeProfissional).matricula;
+
+    const permitidas = categoriasPermitidas(categoriaAtiva);
+    const profBase = (listaProfissionais || []).find(p => {
+      if (!p || !permitidas.includes(p.categoria)) return false;
+      const id = identidadeLinha(rotuloServidor(p));
+      if (id.nome !== identidadeLinha(nomeProfissional).nome) return false;
+      return !matDoRotulo || id.matricula === String(matDoRotulo).replace(/^0+/, '');
+    });
+
+    // 2. Rede de segurança: se o rótulo veio sem número, busca no cadastro
+    let matriculaLinha = matDoRotulo;
+    if (!matriculaLinha && profBase) {
+      matriculaLinha = String(profBase.matricula || '').replace(/\D/g, '')
+        || (Array.isArray(profBase.matriculas)
+              ? String(profBase.matriculas[0] || '').replace(/\D/g, '')
+              : '');
+    }
+
+    // 3. Rótulo final — sempre "NOME MATRÍCULA" quando houver matrícula
+    const nomeLinha = matriculaLinha ? `${base} ${matriculaLinha}` : base;
+    const buscaP = normalizarBuscaEscala(nomeLinha);
     const idPlaceholder = `${buscaP}_GERADO`;
 
     try {
@@ -7045,12 +7062,12 @@ const imprimirRelatorioGeladeira = () => {
           horario: "",
           nome: nomeLinha,
           matricula: matriculaLinha,
-          sigla: "",       // célula vazia — a linha existe, os dias ficam a preencher
+          sigla: "",
           status: "Confirmado",
           tipo: "plantonista",
           turno: "",
           extra: false,
-          gerado: true,    // marcador do placeholder que sustenta a linha
+          gerado: true,
           observacao: ""
         } } }
       }, { merge: true });
@@ -7105,10 +7122,35 @@ const imprimirRelatorioGeladeira = () => {
   // ===== CRIAR LINHA NA TABELA DE EXTRAS (placeholder com células vazias) =====
   const adicionarLinhaExtra = async (nomeProfissional) => {
     if (!nomeProfissional) return;
-    const buscaP = normalizarBuscaEscala(nomeProfissional);
     const anoMes = dataSelecionada.substring(0, 7);
     const slug = getSlugCategoria(categoriaAtiva);
     const mesRef = doc(db, "escalas", slug, "meses", anoMes);
+
+    // 1. Resolve o cadastro a partir do rótulo "NOME MATRÍCULA" recebido
+    const base = nomeBaseServidor(nomeProfissional);
+    const idRotulo = identidadeLinha(nomeProfissional);
+    const matDoRotulo = idRotulo.matricula;
+
+    const permitidas = categoriasPermitidas(categoriaAtiva);
+    const profBase = (listaProfissionais || []).find(p => {
+      if (!p || !p.nome || !permitidas.includes(p.categoria)) return false;
+      const id = identidadeLinha(rotuloServidor(p));
+      if (id.nome !== idRotulo.nome) return false;
+      return !matDoRotulo || id.matricula === String(matDoRotulo).replace(/^0+/, '');
+    });
+
+    // 2. Rede de segurança: rótulo sem número → busca no cadastro
+    let matriculaLinha = matDoRotulo;
+    if (!matriculaLinha && profBase) {
+      matriculaLinha = String(profBase.matricula || '').replace(/\D/g, '')
+        || (Array.isArray(profBase.matriculas)
+              ? String(profBase.matriculas[0] || '').replace(/\D/g, '')
+              : '');
+    }
+
+    // 3. Rótulo final — sempre "NOME MATRÍCULA" quando houver matrícula
+    const nomeLinha = matriculaLinha ? `${base} ${matriculaLinha}` : base;
+    const buscaP = normalizarBuscaEscala(nomeLinha);
     const idPlaceholder = `${buscaP}_EX_GERADO`;
 
     try {
@@ -7126,7 +7168,8 @@ const imprimirRelatorioGeladeira = () => {
           categoria: SLUG_CATEGORIA[slug] || categoriaAtiva,
           data: `${anoMes}-01`,
           horario: "",
-          nome: `${nomeProfissional.toUpperCase()} [EXTRA]`,
+          nome: `${nomeLinha} [EXTRA]`,
+          matricula: matriculaLinha,
           sigla: "",       // célula vazia — a linha existe, os dias ficam a preencher
           status: "Confirmado",
           tipo: "plantonista",
@@ -7917,14 +7960,23 @@ const imprimirRelatorioGeladeira = () => {
     snapProf.forEach(d => {
       const p = d.data();
       const nomeBruto = p.nome || '';
-      const matricula = extrairMatricula(nomeBruto);
+
+      // Matrícula: campo próprio primeiro (é o que o admin digita e o que a
+      // sincronização grava), depois a colada no nome. `matriculas` cobre
+      // quem tem dois contratos. Sem isso, quem tem nome limpo sai sem número.
+      const doCampo = String(p.matricula || '').replace(/\D/g, '');
+      const listaCampo = (Array.isArray(p.matriculas) ? p.matriculas : [])
+        .map(m => String(m ?? '').replace(/\D/g, '')).filter(Boolean);
+      const matricula = doCampo || extrairMatricula(nomeBruto);
+      const matriculas = [...new Set([...listaCampo, matricula].filter(Boolean))];
 
       const registro = {
         nome: nomeBruto,
         conselho: p.numeroConselho || '',
         numeroConselho: p.numeroConselho || '',
         siglaConselho: p.conselho || '',
-        matricula
+        matricula,
+        matriculas
       };
 
       // Indexa com o nome COMPLETO (com matrícula) e também SEM a matrícula,
@@ -15196,17 +15248,19 @@ const imprimirRelatorioGeladeira = () => {
                          <span className="text-xs font-bold text-amber-600 uppercase">
                            {Object.keys(extrasDoMes).length} profissional(is) com extras
                          </span>
-                         <select
-                           value=""
-                           onChange={(e) => adicionarLinhaExtra(e.target.value)}
-                           className="p-1.5 border border-amber-300 bg-amber-50 rounded-lg text-xs font-bold text-amber-700 outline-none focus:border-amber-500"
-                           title="Adicionar um servidor à tabela de extras (linha com células vazias)"
-                         >                          
-                           <option value="">＋ Adicionar servidor ao extras</option>
-                           {opcoesServidor(categoriaAtiva, extrasDoMes).map((prof) => (
-                             <option key={prof.id} value={prof.nome}>{prof.nome}</option>
-                           ))}
-                         </select>                  
+                        <select
+                          value=""
+                          onChange={(e) => adicionarLinhaExtra(e.target.value)}
+                          className="p-1.5 border border-amber-300 bg-amber-50 rounded-lg text-xs font-bold text-amber-700 outline-none focus:border-amber-500"
+                          title="Adicionar um servidor à tabela de extras (linha com células vazias)"
+                        >
+                          <option value="">＋ Adicionar servidor ao extras</option>
+                          {opcoesServidor(categoriaAtiva, extrasDoMes).map((op) => (
+                            <option key={`${op.id}-${op.matricula || 'sem'}`} value={op.rotulo}>
+                              {op.rotulo}
+                            </option>
+                          ))}
+                        </select>
                        </div>
                      </div>
                      <table className="w-full text-xs border-collapse">
