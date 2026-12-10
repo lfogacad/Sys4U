@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
+import { doc, setDoc } from 'firebase/firestore';
+import { db } from '../config/firebase';
 import {
   determinarCategoriaAutor,
   podeConfirmarMeta as podeConfirmarMetaUtil,
@@ -6,7 +8,7 @@ import {
   nomeLegivelMeta
 } from '../utils/metasAcoes';
 
-export const useMetasDia = ({ currentPatient, updateP, handleBlurSave, userProfile }) => {
+export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, userProfile }) => {
   const [novaMeta, setNovaMeta] = useState({ descricao: '' });
   const [modalCancelamento, setModalCancelamento] = useState(null);
 
@@ -25,15 +27,44 @@ export const useMetasDia = ({ currentPatient, updateP, handleBlurSave, userProfi
   const canceladasOntem = metasOntem.filter(m => m.status === 'cancelado' || m.status === 'rejeitada');
   const naoCumpridasOntem = metasOntem.filter(m => m.status === 'pendente' || m.status === 'aguardando');
 
-  const atualizarMetas = (novasMetas) => {
+  // Espelho síncrono da lista: dois cliques seguidos nunca partem do mesmo ponto.
+  const metasRef = useRef(currentPatient?.visita?.[dataISO]?.metas || []);
+  useEffect(() => { metasRef.current = metas || []; }, [metas]);
+
+  // Gravação dedicada: só visita[dataISO].metas. Não passa pelo save() nem
+  // pelo handleBlurSave — eram eles que regravavam a visita antiga inteira.
+  const gravarMetasNoFirestore = (lista) => {
+    const id = currentPatient?.id;
+    if (!db || !id) return;
+    setDoc(
+      doc(db, 'leitos_uti', `bed_${String(id).replace(/bed_/g, '')}`),
+      { visita: { [dataISO]: { metas: lista } } },
+      { merge: true }
+    ).catch(e => console.error('[SYS4U] Falha ao gravar metas (hook):', e));
+  };
+
+  const atualizarMetas = (updater) => {
+    const atuais = metasRef.current || [];
+    const novas = typeof updater === 'function' ? updater(atuais) : updater;
+    metasRef.current = novas;
+
+    // Caminho preferencial: o ModuloUTI atualiza o estado por id E grava,
+    // com a trava anti-eco do listener. Um único escritor para as metas.
+    if (typeof atualizarMetasPaciente === 'function') {
+      atualizarMetasPaciente(currentPatient?.id, novas);
+      return;
+    }
+
+    // Fallback autônomo (hook usado fora do ModuloUTI, ou prop não injetada):
+    // estado via updateP + gravação dedicada. Nunca chama handleBlurSave.
     const visita = currentPatient?.visita || {};
-    updateP('visita', { ...visita, [dataISO]: { ...(visita[dataISO] || {}), metas: novasMetas } });
-    if (typeof handleBlurSave === 'function') handleBlurSave('Visita Multi: Atualizou metas');
+    updateP('visita', { ...visita, [dataISO]: { ...(visita[dataISO] || {}), metas: novas } });
+    gravarMetasNoFirestore(novas);
   };
 
   const adicionarMetaManual = (tipo, descricao) => {
     if (!descricao.trim()) return;
-    atualizarMetas([...metas, {
+    atualizarMetas(lista => [...lista, {
       id: `meta_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       descricao: tipo && tipo !== 'Outro' ? `${tipo} — ${descricao}` : descricao,
       origem: 'manual', status: 'pendente', criadoEm: dataISO,
@@ -45,20 +76,28 @@ export const useMetasDia = ({ currentPatient, updateP, handleBlurSave, userProfi
   };
 
   const confirmarMeta = (id) => {
-    atualizarMetas(metas.map(m => m.id === id
+    atualizarMetas(lista => lista.map(m => m.id === id
       ? { ...m, status: 'pendente', confirmadoPor: userProfile?.nome || userProfile?.perfil, dataConfirmacao: dataISO }
       : m));
   };
 
   const rejeitarMeta = (id, justificativa) => {
-    atualizarMetas(metas.map(m => m.id === id
-      ? { ...m, status: 'rejeitada', canceladoPor: userProfile?.nome || userProfile?.perfil,
-          dataCancelamento: dataISO, justificativaCancelamento: justificativa || 'Rejeitada' }
-      : m));
+    atualizarMetas(lista => lista.map(m => {
+      if (m.id !== id) return m;
+      const ehAutomatica = (m.origem || '').startsWith('auto_');
+      return {
+        ...m,
+        status: ehAutomatica ? 'rejeitada' : 'cancelado',
+        canceladoPor: userProfile?.nome || userProfile?.perfil,
+        dataCancelamento: dataISO,
+        justificativaCancelamento: justificativa
+          || (ehAutomatica ? 'Rejeitada (meta automática)' : 'Rejeitada')
+      };
+    }));
   };
 
   const marcarRealizado = (id) => {
-    atualizarMetas(metas.map(m => m.id === id
+    atualizarMetas(lista => lista.map(m => m.id === id
       ? { ...m, status: 'realizado', dataRealizado: dataISO,
           marcadoPor: userProfile?.nome || userProfile?.perfil,
           marcadoEm: new Date().toISOString() }
@@ -66,7 +105,7 @@ export const useMetasDia = ({ currentPatient, updateP, handleBlurSave, userProfi
   };
 
   const cancelarMeta = (id, justificativa) => {
-    atualizarMetas(metas.map(m => m.id === id
+    atualizarMetas(lista => lista.map(m => m.id === id
       ? { ...m, status: 'cancelado', dataCancelamento: dataISO,
           canceladoPor: userProfile?.nome || userProfile?.perfil,
           justificativaCancelamento: justificativa || '' }
@@ -74,17 +113,19 @@ export const useMetasDia = ({ currentPatient, updateP, handleBlurSave, userProfi
   };
 
   const manterMetaOntem = (meta) => {
-    if (metas.some(m => m.descricao === meta.descricao)) return;
-    atualizarMetas([...metas, {
-      ...meta,
-      id: `meta_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      status: 'pendente', criadoEm: dataISO,
-      dataRealizado: null, dataConfirmacao: null, dataCancelamento: null,
-      confirmadoPor: null, canceladoPor: null, justificativaCancelamento: null
-    }]);
+    atualizarMetas(lista => {
+      if (lista.some(m => m.descricao === meta.descricao)) return lista;
+      return [...lista, {
+        ...meta,
+        id: `meta_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        status: 'pendente', criadoEm: dataISO,
+        dataRealizado: null, dataConfirmacao: null, dataCancelamento: null,
+        confirmadoPor: null, canceladoPor: null, justificativaCancelamento: null
+      }];
+    });
   };
 
-  const metaJaMantidaHoje = (meta) => metas.some(m => m.descricao === meta.descricao);
+  const metaJaMantidaHoje = (meta) => (metas || []).some(m => m.descricao === meta.descricao);
 
   return {
     metas, metasOntem, cumpridasOntem, canceladasOntem, naoCumpridasOntem,

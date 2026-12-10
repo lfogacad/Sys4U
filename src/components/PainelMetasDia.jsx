@@ -126,7 +126,7 @@ export default function PainelMetasDia({
               <div className="flex items-center gap-2 flex-wrap">
                 <BadgeStatusMeta status={m.status} />
                 <span className="text-sm font-semibold text-slate-700">{nomeLegivelMeta(m)}</span>
-                {m.status === 'cancelado' && (
+                {(m.status === 'cancelado' || m.status === 'rejeitada') && m.justificativaCancelamento && (
                   <span className="text-xs text-slate-500 italic w-full">Justificativa: {m.justificativaCancelamento}</span>
                 )}
                 {m.status === 'realizado' && m.marcadoPor && (

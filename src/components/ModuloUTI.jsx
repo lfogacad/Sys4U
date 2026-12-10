@@ -946,6 +946,7 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
     const unsubscribe = onSnapshot(collection(db, "leitos_uti"), (snapshot) => {
       setPatients(prev => {
         let mudou = false;
+        const agora = Date.now();
 
         const proximo = prev.map((paciente) => {
           if (!paciente?.id) return paciente;
@@ -957,21 +958,31 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
           const metasFirestore = docSnap.data()?.visita?.[dataISO]?.metas;
           if (!Array.isArray(metasFirestore)) return paciente;
 
-          const metasLocais = paciente.visita?.[dataISO]?.metas;
-          // Sem diferença real → devolve o mesmo objeto (nenhum re-render)
-          if (JSON.stringify(metasLocais || []) === JSON.stringify(metasFirestore)) {
-            return paciente;
+          const chave = String(paciente.id);
+          const jsonServidor = JSON.stringify(metasFirestore);
+          const pendente = metasPendentesRef.current[chave];
+
+          if (pendente) {
+            if (agora > pendente.expiraEm) {
+              delete metasPendentesRef.current[chave];
+            } else if (jsonServidor !== pendente.json) {
+              return paciente;              // snapshot anterior à nossa escrita
+            } else {
+              delete metasPendentesRef.current[chave];
+            }
           }
+
+          metasCacheRef.current[chave] = metasFirestore;
+
+          const metasLocais = paciente.visita?.[dataISO]?.metas;
+          if (JSON.stringify(metasLocais || []) === jsonServidor) return paciente;
 
           mudou = true;
           return {
             ...paciente,
             visita: {
               ...(paciente.visita || {}),
-              [dataISO]: {
-                ...(paciente.visita?.[dataISO] || {}),
-                metas: metasFirestore
-              }
+              [dataISO]: { ...(paciente.visita?.[dataISO] || {}), metas: metasFirestore }
             }
           };
         });
@@ -1431,23 +1442,68 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     return mapa[cargo] || null;
   };
 
-  // Atualiza as metas do dia de um paciente específico (por ID) e persiste via save
+  // ===== METAS: PERSISTÊNCIA DEDICADA =====
+  // Grava APENAS visita[dataISO].metas. Não passa pelo save() (que grava o
+  // documento inteiro a partir de um payload possivelmente defasado).
+  const metasCacheRef = useRef({});
+  const metasPendentesRef = useRef({});
+
+  const docIdDoPaciente = (pacienteId) =>
+    `bed_${String(pacienteId ?? '').replace(/bed_/g, '')}`;
+
+  const salvarMetasDia = async (pacienteId, listaMetas) => {
+    const metas = Array.isArray(listaMetas) ? listaMetas : [];
+    const chave = String(pacienteId);
+
+    metasCacheRef.current[chave] = metas;
+    metasPendentesRef.current[chave] = { json: JSON.stringify(metas), expiraEm: Date.now() + 10000 };
+
+    // Bloqueia o listener PRINCIPAL de leitos_uti durante a escrita — ele está
+    // travado por localEditRef, mas o gravador não passa por save().
+    editCountRef.current += 1;
+    localEditRef.current = true;
+    scheduleLocalEditRelease();
+
+    try {
+      await setDoc(
+        doc(db, "leitos_uti", docIdDoPaciente(pacienteId)),
+        { visita: { [dataISO]: { metas } } },
+        { merge: true }
+      );
+    } catch (e) {
+      console.error("[SYS4U] Falha ao gravar metas:", e);
+      delete metasPendentesRef.current[chave];
+      alert("Não foi possível gravar as metas. Verifique a conexão.");
+    }
+  };
+
+  // Aplica o updater sobre a versão mais recente conhecida — nunca sobre a
+  // cópia do render — e persiste FORA do setState.
   const atualizarMetasPaciente = (pacienteId, updater) => {
-    setPatients(prev => {
-      const idx = prev.findIndex(p => p && p.id === pacienteId);
-      if (idx === -1) {
-        console.warn("[SYS4U] Paciente não encontrado para atualizar metas:", pacienteId);
-        return prev;
-      }
-      const copia = prev.map(p => ({ ...p }));
-      const paciente = copia[idx];
-      if (!paciente.visita) paciente.visita = {};
-      if (!paciente.visita[dataISO]) paciente.visita[dataISO] = {};
-      const metas = paciente.visita[dataISO].metas || [];
-      paciente.visita[dataISO].metas = updater(metas);
-      save(paciente, "Atualização de Metas (Painel de Metas)");
-      return copia;
-    });
+    const chave = String(pacienteId);
+    const paciente = (patientsRef.current || []).find(p => p && p.id === pacienteId);
+    if (!paciente) {
+      console.warn("[SYS4U] Paciente não encontrado para atualizar metas:", pacienteId);
+      return;
+    }
+
+    const atuais = metasCacheRef.current[chave]
+      ?? paciente.visita?.[dataISO]?.metas
+      ?? [];
+    const novasMetas = typeof updater === 'function' ? updater(atuais) : updater;
+
+    metasCacheRef.current[chave] = novasMetas;
+
+    setPatients(prev => prev.map(p => {
+      if (!p || p.id !== pacienteId) return p;
+      const visita = p.visita || {};
+      return {
+        ...p,
+        visita: { ...visita, [dataISO]: { ...(visita[dataISO] || {}), metas: novasMetas } }
+      };
+    }));
+
+    salvarMetasDia(pacienteId, novasMetas);
   };
 
   // CONFIRMAR meta de um paciente
@@ -1587,14 +1643,41 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
   };
 
   const updateP = (field, value) => {
-    // MARCA EDIÇÃO LOCAL: impede o listener unificado de sobrescrever a digitação
     editCountRef.current += 1;
     localEditRef.current = true;
     scheduleLocalEditRelease();
 
-    const up = [...patients];
-    up[activeTab] = { ...up[activeTab], [field]: value };
-    setPatients(up);
+    // Funcional: dois updates no mesmo tick não se perdem.
+    setPatients(prev => {
+      const atual = prev[activeTab];
+      if (!atual) return prev;
+      const copia = [...prev];
+      copia[activeTab] = { ...atual, [field]: value };
+      return copia;
+    });
+  };
+
+  // Merge por DIA dentro de visita — nunca reconstrói `visita` a partir de uma
+  // cópia do render. É o que impede um clique de apagar o do anterior.
+  const updatePVisitaDia = (dia, patch) => {
+    editCountRef.current += 1;
+    localEditRef.current = true;
+    scheduleLocalEditRelease();
+
+    setPatients(prev => {
+      const atual = prev[activeTab];
+      if (!atual) return prev;
+      const copia = [...prev];
+      const visita = atual.visita || {};
+      copia[activeTab] = {
+        ...atual,
+        visita: {
+          ...visita,
+          [dia]: { ...(visita[dia] || {}), ...patch }
+        }
+      };
+      return copia;
+    });
   };
 
   // Função disparada ao clicar no "Admitir" do leito vazio.

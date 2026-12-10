@@ -1056,8 +1056,14 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
     montadoRef.current = true;
   }, []);
 
-  // Persiste apenas quando `visita` muda de fato, comparando assinatura
+  // Persiste só quando o CONTEÚDO muda de fato, e nunca na primeira renderização.
+  const ultimaAssinaturaVisitaRef = useRef('');
   useEffect(() => {
+    const assinatura = JSON.stringify(visita || {});
+    const primeira = ultimaAssinaturaVisitaRef.current === '';
+    if (assinatura === ultimaAssinaturaVisitaRef.current) return;
+    ultimaAssinaturaVisitaRef.current = assinatura;
+    if (primeira) return;   // estado inicial do Firestore não é alteração
     salvarVisita(visita);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visita]);
