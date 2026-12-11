@@ -735,7 +735,8 @@ const resumoEnteral = (nutri) => {
               <button
                 onClick={() => {
                   const { id, acao, justificativa } = metas.modalCancelamento;
-                  if (acao === 'cancelar' || acao === 'cancelar_ontem') metas.cancelarMeta(id, justificativa);
+                  if (acao === 'cancelar_ontem') metas.cancelarMetaOntem(id, justificativa);
+                  else if (acao === 'cancelar') metas.cancelarMeta(id, justificativa);
                   else if (acao === 'rejeitar') metas.rejeitarMeta(id, justificativa);
                   metas.setModalCancelamento(null);
                 }}

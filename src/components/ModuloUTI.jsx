@@ -45,6 +45,7 @@ import PsychologyDashboard from '../features/psychology/PsychologyDashboard';
 import HemoDashboard from '../features/hemo/HemoDashboard';
 import TechDashboard from '../features/tech/TechDashboard';
 import OverviewTab from './tabs/OverviewTab';
+import { registrarGravadorMetas } from '../utils/metasBridge';
 
 // ==========================================
 // IMPORTAÇÃO DOS MODAIS (Pop-ups do Sistema)
@@ -958,7 +959,7 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
           const metasFirestore = docSnap.data()?.visita?.[dataISO]?.metas;
           if (!Array.isArray(metasFirestore)) return paciente;
 
-          const chave = String(paciente.id);
+          const chave = `${paciente.id}|${dataISO}`;
           const jsonServidor = JSON.stringify(metasFirestore);
           const pendente = metasPendentesRef.current[chave];
 
@@ -1442,45 +1443,42 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     return mapa[cargo] || null;
   };
 
-  // ===== METAS: PERSISTÊNCIA DEDICADA =====
-  // Grava APENAS visita[dataISO].metas. Não passa pelo save() (que grava o
-  // documento inteiro a partir de um payload possivelmente defasado).
-  const metasCacheRef = useRef({});
-  const metasPendentesRef = useRef({});
+  // ===== METAS: PERSISTÊNCIA DEDICADA (por paciente E por dia) =====
+  const metasCacheRef = useRef({});      // `${pacienteId}|${dia}` -> metas
+  const metasPendentesRef = useRef({});  // `${pacienteId}|${dia}` -> { json, expiraEm }
 
   const docIdDoPaciente = (pacienteId) =>
     `bed_${String(pacienteId ?? '').replace(/bed_/g, '')}`;
 
-  const salvarMetasDia = async (pacienteId, listaMetas) => {
+  const salvarMetasDia = async (pacienteId, listaMetas, dia = dataISO) => {
     const metas = Array.isArray(listaMetas) ? listaMetas : [];
-    const chave = String(pacienteId);
+    const chave = `${pacienteId}|${dia}`;
 
     metasCacheRef.current[chave] = metas;
     metasPendentesRef.current[chave] = { json: JSON.stringify(metas), expiraEm: Date.now() + 10000 };
 
-    // Bloqueia o listener PRINCIPAL de leitos_uti durante a escrita — ele está
-    // travado por localEditRef, mas o gravador não passa por save().
     editCountRef.current += 1;
     localEditRef.current = true;
     scheduleLocalEditRelease();
 
     try {
+      // Grava SÓ o dia afetado. `metas` é array → substituído inteiro; os demais
+      // dias e campos de `visita` ficam intocados pelo merge.
       await setDoc(
         doc(db, "leitos_uti", docIdDoPaciente(pacienteId)),
-        { visita: { [dataISO]: { metas } } },
+        { visita: { [dia]: { metas } } },
         { merge: true }
       );
     } catch (e) {
-      console.error("[SYS4U] Falha ao gravar metas:", e);
+      console.error("[SYS4U] Falha ao gravar metas:", e, { pacienteId, dia });
       delete metasPendentesRef.current[chave];
       alert("Não foi possível gravar as metas. Verifique a conexão.");
     }
   };
 
-  // Aplica o updater sobre a versão mais recente conhecida — nunca sobre a
-  // cópia do render — e persiste FORA do setState.
-  const atualizarMetasPaciente = (pacienteId, updater) => {
-    const chave = String(pacienteId);
+  // Aplica o updater em QUALQUER dia (hoje ou ontem), atualizando estado e banco.
+  const atualizarMetasDiaPaciente = (pacienteId, dia, updater) => {
+    const chave = `${pacienteId}|${dia}`;
     const paciente = (patientsRef.current || []).find(p => p && p.id === pacienteId);
     if (!paciente) {
       console.warn("[SYS4U] Paciente não encontrado para atualizar metas:", pacienteId);
@@ -1488,7 +1486,7 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     }
 
     const atuais = metasCacheRef.current[chave]
-      ?? paciente.visita?.[dataISO]?.metas
+      ?? paciente.visita?.[dia]?.metas
       ?? [];
     const novasMetas = typeof updater === 'function' ? updater(atuais) : updater;
 
@@ -1499,12 +1497,23 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
       const visita = p.visita || {};
       return {
         ...p,
-        visita: { ...visita, [dataISO]: { ...(visita[dataISO] || {}), metas: novasMetas } }
+        visita: { ...visita, [dia]: { ...(visita[dia] || {}), metas: novasMetas } }
       };
     }));
 
-    salvarMetasDia(pacienteId, novasMetas);
+    salvarMetasDia(pacienteId, novasMetas, dia);
   };
+
+  // Atalho para o dia de hoje — mantém a assinatura que o useMetasDia já usa.
+  const atualizarMetasPaciente = (pacienteId, updater) =>
+    atualizarMetasDiaPaciente(pacienteId, dataISO, updater);
+
+  // Publica o gravador para componentes que não recebem props do ModuloUTI.
+  // Roda a cada render de propósito: a closure precisa carregar o estado fresco.
+  useEffect(() => {
+    registrarGravadorMetas(atualizarMetasDiaPaciente);
+    return () => registrarGravadorMetas(null);
+  }, [atualizarMetasDiaPaciente]);
 
   // CONFIRMAR meta de um paciente
   const confirmarMetaPaciente = (pacienteId, id) => {

@@ -41,6 +41,24 @@ export default function PainelMetasDia({
   nomeLegivelMeta = (m) => m?.descricao || '',
   compacto = false
 }) {
+
+  // Metas REJEITADAS não aparecem em "Metas de Ontem" — só canceladas e pendentes.
+  // A rejeição de meta automática grava status 'rejeitada'; a de meta manual grava
+  // 'cancelado' com "Rejeitada: ..." na justificativa. O teste cobre as duas formas.
+  const ehRejeitada = (m) =>
+    !!m && (
+      m.status === 'rejeitada' ||
+      String(m.justificativaCancelamento || '').trim().startsWith('Rejeitada')
+    );
+
+  const naoCumpridasVisiveis = (naoCumpridasOntem || []).filter(m => !ehRejeitada(m));
+  const canceladasVisiveis = (canceladasOntem || []).filter(m => !ehRejeitada(m));
+
+  const temAlgoOntem =
+    cumpridasOntem.length > 0 ||
+    naoCumpridasVisiveis.length > 0 ||
+    canceladasVisiveis.length > 0;
+
   return (
     <div className={`bg-white border border-slate-200 rounded-xl ${compacto ? 'p-4' : 'p-5'}`}>
       <div className="flex items-center justify-between mb-3">
@@ -49,12 +67,12 @@ export default function PainelMetasDia({
         </h4>
       </div>
 
-      {/* METAS DE ONTEM */}
-      {metasOntem.length > 0 && (
+      {/* METAS DE ONTEM — só canceladas e pendentes (rejeitadas ficam ocultas) */}
+      {temAlgoOntem && (
         <div className="mb-4 bg-slate-50 border border-slate-200 rounded-xl p-3">
           <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Metas de Ontem ({ontemBR})</p>
           {cumpridasOntem.length > 0 && <p className="text-xs text-green-700 font-semibold mb-1">✓ Cumpridas: {cumpridasOntem.length}</p>}
-          {naoCumpridasOntem.map(m => (
+          {naoCumpridasVisiveis.map(m => (
             <div key={m.id} className="flex items-center justify-between gap-2 py-1 flex-wrap">
               <div className="flex items-start gap-2">
                 <span className="text-red-600 font-bold text-sm">✗</span>
@@ -73,14 +91,16 @@ export default function PainelMetasDia({
                       : 'bg-green-600 hover:bg-green-700 text-white'
                   }`}
                 >{metaJaMantidaHoje(m) ? '✓ Mantida hoje' : '✓ Manter'}</button>
-                <button
-                  onClick={() => setModalCancelamento({ id: m.id, justificativa: '', acao: 'cancelar_ontem', exigeJustificativa: true })}
-                  className="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-500 hover:bg-red-600 text-white transition-colors"
-                >✗ Cancelar</button>
+                  {!metaJaMantidaHoje(m) && (
+                    <button
+                      onClick={() => setModalCancelamento({ id: m.id, justificativa: '', acao: 'cancelar_ontem', exigeJustificativa: true })}
+                      className="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-500 hover:bg-red-600 text-white transition-colors"
+                    >✗ Cancelar</button>
+                  )}
               </div>
             </div>
           ))}
-          {canceladasOntem.map(m => (
+          {canceladasVisiveis.map(m => (
             <div key={m.id} className="py-1">
               <div className="flex items-start gap-2">
                 <span className="text-red-600 font-bold text-sm">✗</span>

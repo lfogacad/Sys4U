@@ -14,6 +14,7 @@ import {
   nomeLegivelMeta,
   determinarCategoriaAutor
 } from '../../utils/metasAcoes';
+import { gravarMetasDia } from '../../utils/metasBridge';
 
 /* ============================================================
    VisitaMultiTab — Visita Multidisciplinar (Sys4U / UTI)
@@ -1056,6 +1057,23 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
     montadoRef.current = true;
   }, []);
 
+  // Metas REJEITADAS não aparecem em "Metas de Ontem" — só canceladas e pendentes.
+  // Mesma regra do PainelMetasDia: cobre 'rejeitada' (automática) e a manual, que
+  // é gravada como 'cancelado' com "Rejeitada: ..." na justificativa.
+  const ehRejeitada = (m) =>
+    !!m && (
+      m.status === 'rejeitada' ||
+      String(m.justificativaCancelamento || '').trim().startsWith('Rejeitada')
+    );
+
+  const naoCumpridasVisiveis = (naoCumpridasOntem || []).filter(m => !ehRejeitada(m));
+  const canceladasVisiveis = (canceladasOntem || []).filter(m => !ehRejeitada(m));
+
+  const temAlgoOntem =
+    (cumpridasOntem || []).length > 0 ||
+    naoCumpridasVisiveis.length > 0 ||
+    canceladasVisiveis.length > 0;
+
   // Persiste só quando o CONTEÚDO muda de fato, e nunca na primeira renderização.
   const ultimaAssinaturaVisitaRef = useRef('');
   useEffect(() => {
@@ -1147,19 +1165,40 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
   };
 
   const cancelarMetaOntem = (id, justificativa) => {
-    if (!save || !currentPatient) return;
+    const pacienteId = currentPatient?.id;
+    if (!pacienteId || !ontemISO) {
+      console.error('[SYS4U] cancelarMetaOntem: paciente ou data de ontem ausente', { pacienteId, ontemISO });
+      alert('Não foi possível identificar o paciente ou a data de ontem. Recarregue a página e tente novamente.');
+      return;
+    }
+
+    const aplicar = (lista) => (lista || []).map(m => m.id === id
+      ? {
+          ...m,
+          status: 'cancelado',
+          dataCancelamento: dataISO,
+          canceladoPor: userProfile?.nome || categoriaAtiva,
+          justificativaCancelamento: justificativa || 'Cancelada sem justificativa'
+        }
+      : m);
+
+    // Caminho novo: canal direto com o ModuloUTI — atualiza estado e grava
+    // apenas visita[ontemISO].metas, sem regravar o documento inteiro.
+    if (gravarMetasDia(pacienteId, ontemISO, aplicar)) return;
+
+    // Fallback legado: ninguém registrou o gravador (VisitaMultiTab isolado).
+    console.warn('[SYS4U] Gravador de metas não registrado — usando save() como fallback.');
     const metasDeOntem = currentPatient?.visita?.[ontemISO]?.metas || [];
-    const novasMetasOntem = metasDeOntem.map(m =>
-      m.id === id ? { ...m, status: 'cancelado', dataCancelamento: dataISO, canceladoPor: categoriaAtiva, justificativaCancelamento: justificativa || 'Cancelada sem justificativa' } : m
+    save(
+      {
+        ...currentPatient,
+        visita: {
+          ...(currentPatient.visita || {}),
+          [ontemISO]: { ...(currentPatient.visita?.[ontemISO] || {}), metas: aplicar(metasDeOntem) }
+        }
+      },
+      `Visita Multi ${ontemBR}`
     );
-    const pacienteAtualizado = {
-      ...currentPatient,
-      visita: {
-        ...(currentPatient.visita || {}),
-        [ontemISO]: { ...(currentPatient.visita?.[ontemISO] || {}), metas: novasMetasOntem }
-      }
-    };
-    save(pacienteAtualizado, `Visita Multi ${ontemBR}`);
   };
 
   // Gera as sugestões automáticas UMA vez ao montar (dedup por descrição/origem = idempotente)
@@ -2675,12 +2714,12 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
           </h4>
         </div>
 
-        {/* METAS DE ONTEM (canceladas + não cumpridas) */}
-        {metasOntem.length > 0 && (
+        {/* METAS DE ONTEM — só canceladas e pendentes (rejeitadas ficam ocultas) */}
+        {temAlgoOntem && (
           <div className="mb-4 bg-slate-50 border border-slate-200 rounded-xl p-3">
             <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Metas de Ontem ({ontemBR})</p>
             {cumpridasOntem.length > 0 && <p className="text-xs text-green-700 font-semibold mb-1">✓ Cumpridas: {cumpridasOntem.length}</p>}
-            {naoCumpridasOntem.map(m => (
+            {naoCumpridasVisiveis.map(m => (
               <div key={m.id} className="flex items-center justify-between gap-2 py-1 flex-wrap">
                 <div className="flex items-start gap-2">
                   <span className="text-red-600 font-bold text-sm">✗</span>
@@ -2699,14 +2738,16 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
                         : 'bg-green-600 hover:bg-green-700 text-white'
                     }`}
                   >{metaJaMantidaHoje(m) ? '✓ Mantida hoje' : '✓ Manter'}</button>
-                  <button
-                    onClick={() => setModalCancelamento({ id: m.id, justificativa: '', acao: 'cancelar_ontem', exigeJustificativa: true })}
-                    className="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-500 hover:bg-red-600 text-white transition-colors"
-                  >✗ Cancelar</button>
+                  {!metaJaMantidaHoje(m) && (
+                    <button
+                      onClick={() => setModalCancelamento({ id: m.id, justificativa: '', acao: 'cancelar_ontem', exigeJustificativa: true })}
+                      className="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-500 hover:bg-red-600 text-white transition-colors"
+                    >✗ Cancelar</button>
+                  )}
                 </div>
               </div>
             ))}
-            {canceladasOntem.map(m => (
+            {canceladasVisiveis.map(m => (
               <div key={m.id} className="py-1">
                 <div className="flex items-start gap-2">
                   <span className="text-red-600 font-bold text-sm">✗</span>

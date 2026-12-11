@@ -7,6 +7,7 @@ import {
   podeManipularMeta as podeManipularMetaUtil,
   nomeLegivelMeta
 } from '../utils/metasAcoes';
+import { gravarMetasDia } from '../utils/metasBridge';
 
 export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, userProfile }) => {
   const [novaMeta, setNovaMeta] = useState({ descricao: '' });
@@ -112,6 +113,38 @@ export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, u
       : m));
   };
 
+  // Cancela uma meta de ONTEM. Precisa de dia explícito: `cancelarMeta` só
+  // conhece a lista de hoje e não encontraria o id.
+  const cancelarMetaOntem = (id, justificativa) => {
+    const pacienteId = currentPatient?.id;
+    if (!pacienteId || !dataOntem) {
+      console.error('[SYS4U] cancelarMetaOntem sem paciente/data:', { pacienteId, dataOntem });
+      return;
+    }
+
+    const aplicar = (lista) => (lista || []).map(m => m.id === id
+      ? {
+          ...m,
+          status: 'cancelado',
+          dataCancelamento: dataISO,
+          canceladoPor: userProfile?.nome || userProfile?.perfil || 'Equipe',
+          justificativaCancelamento: justificativa || 'Cancelada sem justificativa'
+        }
+      : m);
+
+    // Caminho preferencial: canal direto com o ModuloUTI (atualiza estado e
+    // grava somente visita[dataOntem].metas).
+    if (gravarMetasDia(pacienteId, dataOntem, aplicar)) return;
+
+    // Fallback: grava só o dia de ontem, sem regravar o documento inteiro.
+    const metasDeOntem = currentPatient?.visita?.[dataOntem]?.metas || [];
+    setDoc(
+      doc(db, 'leitos_uti', `bed_${String(pacienteId).replace(/bed_/g, '')}`),
+      { visita: { [dataOntem]: { metas: aplicar(metasDeOntem) } } },
+      { merge: true }
+    ).catch(e => console.error('[SYS4U] Falha ao cancelar meta de ontem:', e));
+  };
+  
   const manterMetaOntem = (meta) => {
     atualizarMetas(lista => {
       if (lista.some(m => m.descricao === meta.descricao)) return lista;
@@ -131,7 +164,7 @@ export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, u
     metas, metasOntem, cumpridasOntem, canceladasOntem, naoCumpridasOntem,
     ontemBR, novaMeta, setNovaMeta, modalCancelamento, setModalCancelamento,
     adicionarMetaManual, confirmarMeta, rejeitarMeta, marcarRealizado,
-    cancelarMeta, manterMetaOntem, metaJaMantidaHoje,
+    cancelarMeta, cancelarMetaOntem, manterMetaOntem, metaJaMantidaHoje,
     podeConfirmarMeta: (m) => podeConfirmarMetaUtil(m, userProfile),
     podeManipularMeta: (m) => podeManipularMetaUtil(m, userProfile),
     nomeLegivelMeta
