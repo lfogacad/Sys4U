@@ -16,8 +16,10 @@ const ModuloCulturas = ({ currentPatient, updateNested, apiKey }) => {
   const [modalResultado, setModalResultado] = useState(null); // { cultura, editando }
   const [formManual, setFormManual] = useState(null);
   const [dataResultadoSel, setDataResultadoSel] = useState('');
-  
-  // 🆕 Sinalização local do envio de laudo — não depende do loadingId global.
+
+  // Sinalização do envio de laudo. Vive aqui (fora do ModalPortal) porque o
+  // portal remonta para document.body e um estado interno se perderia no meio
+  // da leitura. Único ponto que liga/desliga: processarLaudoSelecionado.
   const [laudoEnviando, setLaudoEnviando] = useState(false);
 
   // 1. EXTRAÇÃO SEGURA
