@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Microscope, UploadCloud, Bot, AlertTriangle, ShieldAlert, CheckCircle, X, Bug, Link, PenLine, Pencil, Loader2 } from 'lucide-react';
 import { ModalPortal } from './ModuloUTI';
 
@@ -16,6 +16,9 @@ const ModuloCulturas = ({ currentPatient, updateNested, apiKey }) => {
   const [modalResultado, setModalResultado] = useState(null); // { cultura, editando }
   const [formManual, setFormManual] = useState(null);
   const [dataResultadoSel, setDataResultadoSel] = useState('');
+  
+  // 🆕 Sinalização local do envio de laudo — não depende do loadingId global.
+  const [laudoEnviando, setLaudoEnviando] = useState(false);
 
   // 1. EXTRAÇÃO SEGURA
   const culturas = currentPatient?.culturas?.lista || [];
@@ -266,21 +269,23 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
   };
 
   // ==========================================
-  // MOTOR DA IA (LAUDO PDF/IMAGEM)
+  // MOTOR DA IA (LAUDO PDF/IMAGEM) — recebe File, não evento
   // ==========================================
-  const analisarAntibiograma = async (e, culturaId) => {
-    const file = e.target.files[0];
+  const analisarAntibiogramaArquivo = async (file, culturaId) => {
     if (!file) return;
     setLoadingId(culturaId);
     try {
       const mimeType = file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
-      const base64Data = await new Promise((resolve) => {
+      const base64Data = await new Promise((resolve, reject) => {
         const reader = new FileReader();
-        reader.onloadend = () => resolve(reader.result.split(',')[1]);
+        reader.onloadend = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
         reader.readAsDataURL(file);
       });
 
       const currentKey = apiKey || window.apiKey;
+      if (!currentKey) throw new Error('Chave da API não configurada.');
+
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${currentKey}`,
         {
@@ -340,10 +345,21 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
       setModalResultado(null);
     } catch (error) {
       console.error("Erro completo:", error);
-      alert(`Falha na Análise:\n${error.message}`);
+      throw error;                 // quem chamou decide como mostrar o erro
     } finally {
       setLoadingId(null);
-      e.target.value = null;
+    }
+  };
+
+  // Compatibilidade com chamadas antigas que ainda passam o evento
+  const analisarAntibiograma = async (e, culturaId) => {
+    const file = e?.target?.files?.[0];
+    try {
+      await analisarAntibiogramaArquivo(file, culturaId);
+    } catch (error) {
+      alert(`Falha na Análise:\n${error.message}`);
+    } finally {
+      try { e.target.value = null; } catch { /* input desmontado */ }
     }
   };
 
@@ -496,7 +512,7 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
       {modalResultado && (
         <ModalPortal>
           <div className="fixed inset-0 bg-slate-900/60 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-            <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="relative bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden max-h-[90vh] flex flex-col">
               <div className="bg-indigo-700 p-4 flex justify-between items-center text-white shrink-0">
                 <h3 className="font-bold flex items-center gap-2 text-sm">
                   <PenLine size={16} />
@@ -532,17 +548,20 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
                   </div>
                 )}
 
-                <button
+                  <button
                 onClick={() => {
+                  if (loadingId === modalResultado.cultura.id) return;
                   if (modalResultado.editando && modalResultado.cultura.status === 'Negativo') {
                     return; // já está Negativo — só use o botão Salvar para atualizar a data
                   }
                   marcarNegativo(modalResultado.cultura.id);
                 }}
                   className={`w-full mb-3 p-4 rounded-xl border-2 transition-colors text-left flex items-center gap-3 ${
-                    modalResultado.editando && modalResultado.cultura.status === 'Negativo'
-                      ? 'border-emerald-400 bg-emerald-100 cursor-default'
-                      : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 hover:border-emerald-400'
+                    loadingId === modalResultado.cultura.id
+                      ? 'opacity-50 pointer-events-none border-slate-200 bg-slate-50'
+                      : modalResultado.editando && modalResultado.cultura.status === 'Negativo'
+                        ? 'border-emerald-400 bg-emerald-100 cursor-default'
+                        : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 hover:border-emerald-400'
                   }`}
                 >
                   <CheckCircle size={24} className="text-emerald-600 shrink-0" />
@@ -557,7 +576,9 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
                 </button>
 
                 <button
+                  disabled={loadingId === modalResultado.cultura.id}
                   onClick={() => {
+                    if (loadingId === modalResultado.cultura.id) return;
                     if (modalResultado.editando) {
                       abrirEdicaoManual(modalResultado.cultura);
                     } else {
@@ -571,39 +592,42 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
                       });
                     }
                   }}
-                  className="w-full mb-3 p-4 rounded-xl border-2 border-slate-200 bg-slate-50 hover:bg-slate-100 hover:border-indigo-400 transition-colors text-left flex items-center gap-3"
+                  className={`w-full mb-3 p-4 rounded-xl border-2 transition-colors text-left flex items-center gap-3 ${
+                    loadingId === modalResultado.cultura.id
+                      ? 'border-slate-200 bg-slate-50 opacity-50 cursor-not-allowed'
+                      : 'border-slate-200 bg-slate-50 hover:bg-slate-100 hover:border-indigo-400'
+                  }`}
                 >
-                  <PenLine size={24} className="text-indigo-600 shrink-0" />
+                  <PenLine size={24} className={`shrink-0 ${loadingId === modalResultado.cultura.id ? 'text-slate-400' : 'text-indigo-600'}`} />
                   <div>
                     <p className="font-black text-slate-800 text-sm">
                       {modalResultado.editando ? 'Editar dados manualmente' : 'Inserir manualmente'}
                     </p>
                     <p className="text-xs text-slate-600">
-                      {modalResultado.editando
-                        ? 'Abre o formulário com os valores atuais'
-                        : 'Digitar germe e antibiograma sem laudo'}
+                      {loadingId === modalResultado.cultura.id
+                        ? 'Aguarde a leitura do laudo terminar'
+                        : modalResultado.editando
+                          ? 'Abre o formulário com os valores atuais'
+                          : 'Digitar germe e antibiograma sem laudo'}
                     </p>
                   </div>
                 </button>
 
-                <label className="w-full p-4 rounded-xl border-2 border-slate-200 bg-slate-50 hover:bg-slate-100 hover:border-amber-400 transition-colors text-left flex items-center gap-3 cursor-pointer">
-                  <UploadCloud size={24} className="text-amber-600 shrink-0" />
-                  <div>
-                    <p className="font-black text-slate-800 text-sm">Anexar laudo</p>
-                    <p className="text-xs text-slate-600">
-                      {modalResultado.editando
-                        ? 'Substitui o resultado pelo conteúdo do novo laudo'
-                        : 'IA lê o antibiograma e estrutura os dados'}
-                    </p>
-                  </div>
-                  <input
-                    type="file"
-                    accept="image/*,application/pdf"
-                    className="hidden"
-                    onChange={(e) => analisarAntibiograma(e, modalResultado.cultura.id)}
-                    disabled={loadingId === modalResultado.cultura.id}
-                  />
-                </label>
+                {(() => {
+                  // Reage ao estado local (imediato) e também ao loadingId global,
+                  // para não quebrar caso outra parte já use esse controle.
+                  const carregandoLaudo =
+                    laudoEnviando || loadingId === modalResultado.cultura.id;
+
+                  return (
+                <BotaoAnexarLaudo
+                  culturaId={modalResultado.cultura.id}
+                  editando={modalResultado.editando}
+                  desabilitado={loadingId === modalResultado.cultura.id}
+                  onAnalisar={analisarAntibiogramaArquivo}
+                />
+                  );
+                })()}
               </div>
 
               <div className="p-4 bg-white border-t flex justify-end gap-2 shrink-0">
@@ -620,6 +644,15 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
                   </button>
                 )}
               </div>
+              {loadingId === modalResultado.cultura.id && (
+                <div className="absolute inset-0 z-10 bg-white/85 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 px-6 text-center">
+                  <span className="w-10 h-10 rounded-full border-4 border-indigo-200 border-t-indigo-600 animate-spin" />
+                  <p className="font-black text-slate-800 text-sm">Lendo o laudo...</p>
+                  <p className="text-xs text-slate-500 max-w-[260px]">
+                    Extraindo germe, antibiograma e data do resultado. Isso leva alguns segundos.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         </ModalPortal>
@@ -945,5 +978,88 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
     </div>
   );
 };
+
+/**
+ * Botão de anexar laudo com estado de carregamento PRÓPRIO.
+ * Não depende de `loadingId` nem de nenhum estado do pai: o spinner é local,
+ * aparece no mesmo ciclo do clique e sobrevive a re-renders do modal.
+ */
+function BotaoAnexarLaudo({ culturaId, editando, onAnalisar, desabilitado = false }) {
+  const [enviando, setEnviando] = useState(false);
+  const [erro, setErro] = useState('');
+
+  const bloqueado = enviando || desabilitado;
+
+  const escolherArquivo = async (event) => {
+    const input = event.currentTarget;
+    const file = input.files && input.files[0];
+    if (!file) return;
+
+    // Limpa ANTES de analisar: o objeto `file` já foi capturado acima, então
+    // o reenvio do MESMO arquivo funciona mesmo se a análise falhar.
+    input.value = '';
+
+    setErro('');
+    setEnviando(true);
+
+    // Garante que o navegador PINTA o spinner antes de qualquer trabalho
+    // pesado (base64 de PDF grande, JSON, parse). Sem isso, em arquivos
+    // maiores o React agenda o render e a thread bloqueia antes da pintura.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+    try {
+      await onAnalisar(file, culturaId);
+    } catch (err) {
+      console.error('[SYS4U] Falha ao analisar laudo:', err);
+      setErro(err?.message || 'Não foi possível ler o laudo. Tente novamente.');
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  return (
+    <div>
+      <label
+        onClick={(ev) => { if (bloqueado) { ev.preventDefault(); ev.stopPropagation(); } }}
+        className={`w-full p-4 rounded-xl border-2 transition-colors text-left flex items-center gap-3 ${
+          bloqueado
+            ? 'border-amber-300 bg-amber-50 cursor-wait'
+            : 'border-slate-200 bg-slate-50 hover:bg-slate-100 hover:border-amber-400 cursor-pointer'
+        }`}
+      >
+        {enviando ? (
+          <span className="w-6 h-6 shrink-0 rounded-full border-[3px] border-amber-300 border-t-amber-600 animate-spin" />
+        ) : (
+          <UploadCloud size={24} className="text-amber-600 shrink-0" />
+        )}
+
+        <div className="flex-1">
+          <p className="font-black text-slate-800 text-sm">
+            {enviando ? 'Lendo o laudo...' : 'Anexar laudo'}
+          </p>
+          <p className="text-xs text-slate-600">
+            {enviando
+              ? 'Extraindo germe, antibiograma e data do resultado. Aguarde.'
+              : editando
+                ? 'Substitui o resultado pelo conteúdo do novo laudo'
+                : 'IA lê o antibiograma e estrutura os dados'}
+          </p>
+        </div>
+
+        <input
+          type="file"
+          accept="image/*,application/pdf"
+          className="hidden"
+          disabled={bloqueado}
+          onChange={escolherArquivo}
+        />
+      </label>
+
+      {erro && (
+        <p className="mt-2 text-[11px] font-bold text-red-600">⚠️ {erro}</p>
+      )}
+    </div>
+  );
+}
 
 export default ModuloCulturas;
