@@ -3580,7 +3580,56 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
         glicemiaStatus = isFem ? "manteve-se euglicêmica" : "manteve-se euglicêmico";
       }
 
-      const viaDieta = currentPatient.nutri?.via ? currentPatient.nutri.via.toLowerCase() : "zero";
+      // ============================================================
+      // VIA DE DIETA — usa nutri.via + nutri.viasMistas
+      // A aba de Nutrição grava a composição em `viasMistas` (array com
+      // 'Oral', 'Enteral', 'Parenteral'). Sem consultar esse array, a
+      // evolução saía apenas "mista".
+      // ============================================================
+      const formatarViaDieta = (nutri) => {
+        const n = nutri || {};
+        const bruto = String(n.via || '').trim();
+
+        const juntar = (lista) => {
+          if (lista.length === 1) return lista[0];
+          if (lista.length === 2) return `${lista[0]} e ${lista[1]}`;
+          return `${lista.slice(0, -1).join(', ')} e ${lista[lista.length - 1]}`;
+        };
+
+        const normaliza = (s) =>
+          String(s ?? '').toLowerCase().normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '').trim();
+
+        const viaNormalizada = normaliza(bruto);
+
+        if (!viaNormalizada) return 'Dieta não informada';
+
+        if (['zero', 'dieta zero', 'jejum', 'npo', 'nvpo'].includes(viaNormalizada)) {
+          return 'Dieta zero';
+        }
+
+        // MISTA: composição vem de viasMistas
+        if (viaNormalizada === 'mista' || viaNormalizada === 'dieta mista') {
+          const ORDEM = ['oral', 'enteral', 'parenteral'];
+          const marcadas = (Array.isArray(n.viasMistas) ? n.viasMistas : [])
+            .map(normaliza)
+            .filter((v) => ORDEM.includes(v));
+
+          const vias = ORDEM.filter((v) => marcadas.includes(v));
+
+          if (vias.length === 0) {
+            console.warn('[EVOLUCAO] via = "Mista" sem viasMistas preenchido — saída sem composição.');
+            return 'Dieta mista';
+          }
+          if (vias.length === 1) return `Dieta ${vias[0]}`;
+          return `Dieta mista (${juntar(vias)})`;
+        }
+
+        // Simples: Oral / Enteral / Parenteral
+        return `Dieta ${viaNormalizada}`;
+      };
+
+      const viaDieta = formatarViaDieta(currentPatient.nutri);
 
       // 8. O PROMPT PARA A IA (APENAS O BLOCO DE EVOLUÇÃO)
       const promptText = `Você é um médico intensivista. Redija a evolução ESTRITAMENTE no formato exato fornecido abaixo.
@@ -3590,7 +3639,7 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       [HEMODINÂMICA], [DVA], [FC], [PA].
       [DIURESE], [FUNÇÃO RENAL].
       ${mantemSe} [TEMPERATURA], [LEUCOMETRIA] e [ATB].
-      [VIA DIETA] e [GLICEMIA], [EVACUAÇÃO]. [TGI]
+      [VIA DIETA], [GLICEMIA]. [EVACUAÇÃO]. [TGI]
       DADOS CLÍNICOS REAIS:
       - [ESTADO GERAL]: ${egExtenso}
       ${dadosConsciencia}- [SEDAÇÃO]: ${sedacaoText}
@@ -3605,10 +3654,11 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       - [TEMPERATURA]: ${tempStatus}
       - [LEUCOMETRIA]: ${leucoStatus}
       - [ATB]: ${atbsFinal}
-      - [VIA DIETA]: ${viaDieta}${glicemiaStatus ? `, ${glicemiaStatus}` : ''}
+      - [VIA DIETA]: ${viaDieta}
+      - [GLICEMIA]: ${glicemiaStatus || 'sem registro de glicemia capilar'}
       - [EVACUAÇÃO]: ${evacTexto}
       - [TGI]: ${tgiIntercorrencias}
-      INSTRUÇÃO FINAL: Se o campo [TGI] contiver texto, você DEVE transcrevê-lo exatamente após a última evacuação. Se [TGI] estiver vazio, finalize a frase após a [EVACUAÇÃO]. Se [FR] existir, inclua-o na primeira linha logo após a SpO2, sem quebra de linha. Se o campo [VIA DIETA] contiver a frase de glicemia, transcreva-a LITERALMENTE na MESMA frase da via de dieta, imediatamente após ela, antes de qualquer menção à evacuação ou ao [TGI]. Não altere as palavras dessa frase e não crie uma frase separada para a glicemia.`;
+      INSTRUÇÃO FINAL: Se o campo [TGI] contiver texto, você DEVE transcrevê-lo exatamente após a última evacuação. Se [TGI] estiver vazio, finalize a frase após a [EVACUAÇÃO]. Se [FR] existir, inclua-o na primeira linha logo após a SpO2, sem quebra de linha. Transcreva [VIA DIETA] EXATAMENTE como recebido, incluindo o parêntese quando houver (ex.: "Dieta mista (oral e enteral)"). Em seguida, na MESMA frase e separada por vírgula, transcreva [GLICEMIA] literalmente. Encerre essa frase com ponto. Depois abra nova frase para a [EVACUAÇÃO], com inicial maiúscula. Se [TGI] contiver texto, transcreva-o na sequência. NUNCA escreva apenas "mista" — o rótulo completo da via é obrigatório.`;
 
       // 9. LOOP DE MODELOS (GEMINI)
       const models = ["gemini-2.5-flash", "gemini-2.5-pro"];
