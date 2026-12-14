@@ -14,6 +14,24 @@ const MedicalAdmissionModal = ({
 }) => {
   if (!showAdmissionModal) return null;
 
+  // ============================================================
+  // GLASGOW PRÉ-SEDAÇÃO (SAPS 3)
+  // Obrigatório quando há RASS selecionado — sem os três componentes
+  // o SAPS 3 fica sem o item neurológico basal.
+  // ============================================================
+  const precisaGlasgowPreSedacao = !!String(admissionData.rass || "").trim();
+
+  const glasgowPreSedacaoFaltantes = (() => {
+    if (!precisaGlasgowPreSedacao) return [];
+    const faltas = [];
+    if (!String(admissionData.ecg_basal_ao || "").trim()) faltas.push("AO");
+    if (!String(admissionData.ecg_basal_rv || "").trim()) faltas.push("RV");
+    if (!String(admissionData.ecg_basal_rm || "").trim()) faltas.push("RM");
+    return faltas;
+  })();
+
+  const glasgowPreSedacaoIncompleto = glasgowPreSedacaoFaltantes.length > 0;
+
   return (
     <div className="fixed inset-0 bg-slate-900/80 z-[80] flex items-center justify-center p-2 md:p-4 animate-fadeIn overflow-y-auto">
       <div className="bg-white rounded-2xl w-full max-w-4xl max-h-[95vh] overflow-y-auto flex flex-col shadow-2xl">
@@ -260,22 +278,95 @@ const MedicalAdmissionModal = ({
                     disabled={isReadOnly} 
                     className="w-full p-2 border rounded bg-indigo-50/30 outline-none text-xs" 
                     value={admissionData.rass || ""} 
-                    onChange={(e) => setAdmissionData({ ...admissionData, rass: e.target.value, ecg_ao: "", ecg_rv: "", ecg_rm: "" })}
+                    onChange={(e) => setAdmissionData({
+                      ...admissionData,
+                      rass: e.target.value,
+                      ecg_ao: "", ecg_rv: "", ecg_rm: "",
+                      ...(e.target.value ? {} : { ecg_basal_ao: "", ecg_basal_rv: "", ecg_basal_rm: "" })
+                    })}
                   >
                     <option value="">Se sedado...</option>
                     {RASS_OPTS.map((r) => <option key={r}>{r}</option>)}
                   </select>
                   
-                  {admissionData.rass && (
-                    <div className="mt-2 p-2 bg-purple-50 border border-purple-200 rounded-lg shadow-sm animate-fadeIn">
-                      <label className="text-[9px] font-bold text-purple-700 mb-1 block uppercase">Glasgow Pré-Sedação (SAPS 3)</label>
-                      <div className="grid grid-cols-3 gap-1">
-                        <select disabled={isReadOnly} className="w-full p-1 border rounded bg-white outline-none text-[10px] text-center" value={admissionData.ecg_basal_ao || ""} onChange={(e) => setAdmissionData({ ...admissionData, ecg_basal_ao: e.target.value })}><option value="">AO</option>{GLASGOW_AO.map((o) => <option key={o}>{o.split(" - ")[0]}</option>)}</select>
-                        <select disabled={isReadOnly} className="w-full p-1 border rounded bg-white outline-none text-[10px] text-center" value={admissionData.ecg_basal_rv || ""} onChange={(e) => setAdmissionData({ ...admissionData, ecg_basal_rv: e.target.value })}><option value="">RV</option>{GLASGOW_RV.map((o) => <option key={o}>{o.split(" - ")[0]}</option>)}</select>
-                        <select disabled={isReadOnly} className="w-full p-1 border rounded bg-white outline-none text-[10px] text-center" value={admissionData.ecg_basal_rm || ""} onChange={(e) => setAdmissionData({ ...admissionData, ecg_basal_rm: e.target.value })}><option value="">RM</option>{GLASGOW_RM.map((o) => <option key={o}>{o.split(" - ")[0]}</option>)}</select>
+                  {admissionData.rass && (() => {
+                    const faltando = {
+                      AO: !String(admissionData.ecg_basal_ao || "").trim(),
+                      RV: !String(admissionData.ecg_basal_rv || "").trim(),
+                      RM: !String(admissionData.ecg_basal_rm || "").trim(),
+                    };
+                    const nomesFaltando = Object.keys(faltando).filter((k) => faltando[k]);
+                    const incompleto = nomesFaltando.length > 0;
+
+                    const estiloCampo = (vazio) =>
+                      `w-full p-1 border rounded bg-white outline-none text-[10px] text-center ${
+                        vazio ? "border-red-400" : "border-slate-300"
+                      }`;
+
+                    return (
+                      <div
+                        className={`mt-2 p-2 border rounded-lg shadow-sm animate-fadeIn ${
+                          incompleto ? "bg-red-50 border-red-300" : "bg-purple-50 border-purple-200"
+                        }`}
+                      >
+                        <label
+                          className={`text-[9px] font-bold mb-1 block uppercase ${
+                            incompleto ? "text-red-700" : "text-purple-700"
+                          }`}
+                        >
+                          Glasgow Pré-Sedação (SAPS 3) <span className="text-red-600">*</span>
+                        </label>
+
+                        <div className="grid grid-cols-3 gap-1">
+                          <select
+                            disabled={isReadOnly}
+                            className={estiloCampo(faltando.AO)}
+                            value={admissionData.ecg_basal_ao || ""}
+                            onChange={(e) => setAdmissionData({ ...admissionData, ecg_basal_ao: e.target.value })}
+                          >
+                            <option value="">AO</option>
+                            {GLASGOW_AO.map((o) => <option key={o}>{o.split(" - ")[0]}</option>)}
+                          </select>
+
+                          <select
+                            disabled={isReadOnly}
+                            className={estiloCampo(faltando.RV)}
+                            value={admissionData.ecg_basal_rv || ""}
+                            onChange={(e) => setAdmissionData({ ...admissionData, ecg_basal_rv: e.target.value })}
+                          >
+                            <option value="">RV</option>
+                            {GLASGOW_RV.map((o) => <option key={o}>{o.split(" - ")[0]}</option>)}
+                          </select>
+
+                          <select
+                            disabled={isReadOnly}
+                            className={estiloCampo(faltando.RM)}
+                            value={admissionData.ecg_basal_rm || ""}
+                            onChange={(e) => setAdmissionData({ ...admissionData, ecg_basal_rm: e.target.value })}
+                          >
+                            <option value="">RM</option>
+                            {GLASGOW_RM.map((o) => <option key={o}>{o.split(" - ")[0]}</option>)}
+                          </select>
+                        </div>
+
+                        {incompleto && (
+                          <p className="text-[9px] font-bold text-red-700 mt-1">
+                            Obrigatório: faltando {nomesFaltando.join(", ")}
+                          </p>
+                        )}
+                        {!incompleto && (
+                          <p className="text-[9px] font-bold text-purple-700 mt-1">
+                            ECG Pré-Sedação:{" "}
+                            {(parseInt(admissionData.ecg_basal_ao) || 0) +
+                              (admissionData.ecg_basal_rv?.startsWith("T")
+                                ? 1
+                                : parseInt(admissionData.ecg_basal_rv) || 0) +
+                              (parseInt(admissionData.ecg_basal_rm) || 0)}
+                          </p>
+                        )}
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
                 
                 {/* GLASGOW - AO */}

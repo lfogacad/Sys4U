@@ -2405,6 +2405,27 @@ const formatarData = (dataStr) => {
       return alert("⚠️ Como há Infecção na Admissão, é obrigatório selecionar o 'Sítio da Infecção' para o SAPS 3!");
     }
 
+    // 3. GLASGOW PRÉ-SEDAÇÃO (SAPS 3) — obrigatório quando há RASS selecionado
+    const rassSelecionado = String(admissionData.rass || "").trim();
+
+    if (rassSelecionado) {
+      const faltandoBasal = [
+        ["AO", admissionData.ecg_basal_ao],
+        ["RV", admissionData.ecg_basal_rv],
+        ["RM", admissionData.ecg_basal_rm],
+      ]
+        .filter(([, valor]) => !String(valor ?? "").trim())
+        .map(([campo]) => campo);
+
+      if (faltandoBasal.length > 0) {
+        return alert(
+          `⚠️ Paciente com RASS "${rassSelecionado}" selecionado.\n\n` +
+          `O Glasgow Pré-Sedação (SAPS 3) é obrigatório nesse caso e está incompleto.\n` +
+          `Faltando: ${faltandoBasal.join(", ")}.`
+        );
+      }
+    }
+
     const r = currentPatient.nome ? JSON.parse(JSON.stringify(currentPatient)) : defaultPatient(activeTab);
     
     // O CARIMBO ATÔMICO DE TEMPO
