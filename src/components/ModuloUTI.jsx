@@ -3284,10 +3284,13 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       ], isFem ? "eucárdica" : "eucárdico");
 
       // PA
+      // O rótulo padrão vira constante para poder ser suprimido depois,
+      // quando a instabilidade hemodinâmica for conhecida.
+      const PA_NORMAL = "com bom controle pressórico";
       const paStatus = montarStatusEpisodios([
         { ep: epHipotensao, singular: "hipotensão", multiLabel: isFem ? "hipotensa" : "hipotenso" },
         { ep: epHipertensao, singular: "hipertensão", multiLabel: isFem ? "hipertensa" : "hipertenso" }
-      ], "com bom controle pressórico");
+      ], PA_NORMAL);
 
       // FR (novo) — entra na mesma frase da SpO2, por isso usa o conector "com"
       const frStatus = montarStatusEpisodios([
@@ -3338,6 +3341,14 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
           if (last > prev) hemodinamicaStatus = "Hemodinamicamente instável"; 
         }
       }
+      // ============================================================
+      // PA: "com bom controle pressórico" só aparece quando o paciente
+      // NÃO está instável. Afirmar bom controle pressórico e instabilidade
+      // na mesma frase é contradição clínica.
+      // Episódios registrados (hipotensão/hipertensão) são preservados.
+      // ============================================================
+      const instavelHemodinamico = hemodinamicaStatus === "Hemodinamicamente instável";
+      const paFinal = (instavelHemodinamico && paStatus === PA_NORMAL) ? "" : paStatus;
       // DVA: Noradrenalina sempre por último (padrão de leitura da evolução)
       const drogasDVAOrdenadasEvo = [...(currentPatient.cardio?.drogasDVA || [])].sort((a, b) => {
         const ehNora = (d) => String(d || "").toLowerCase().includes("noradrenalina");
@@ -3636,7 +3647,7 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       NÃO adicione introduções e não invente dados. Siga exatamente a estrutura fornecida.
       FORMATO OBRIGATÓRIO:
       ${formatoObrigatorioLinha1}
-      [HEMODINÂMICA], [DVA], [FC], [PA].
+      ${paFinal ? '[HEMODINÂMICA], [DVA], [FC], [PA].' : '[HEMODINÂMICA], [DVA], [FC].'}
       [DIURESE], [FUNÇÃO RENAL].
       ${mantemSe} [TEMPERATURA], [LEUCOMETRIA] e [ATB].
       [VIA DIETA], [GLICEMIA]. [EVACUAÇÃO]. [TGI]
@@ -3648,7 +3659,7 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       ${frStatus ? `- [FR]: ${frStatus}\n      ` : ''}- [HEMODINÂMICA]: ${hemodinamicaStatus}
       - [DVA]: ${dvaText}
       - [FC]: ${fcStatus}
-      - [PA]: ${paStatus}
+      ${paFinal ? `- [PA]: ${paFinal}\n      ` : ''}
       - [DIURESE]: ${diureseStatus}
       - [FUNÇÃO RENAL]: ${renalStatus}
       - [TEMPERATURA]: ${tempStatus}
@@ -3658,7 +3669,7 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       - [GLICEMIA]: ${glicemiaStatus || 'sem registro de glicemia capilar'}
       - [EVACUAÇÃO]: ${evacTexto}
       - [TGI]: ${tgiIntercorrencias}
-      INSTRUÇÃO FINAL: Se o campo [TGI] contiver texto, você DEVE transcrevê-lo exatamente após a última evacuação. Se [TGI] estiver vazio, finalize a frase após a [EVACUAÇÃO]. Se [FR] existir, inclua-o na primeira linha logo após a SpO2, sem quebra de linha. Transcreva [VIA DIETA] EXATAMENTE como recebido, incluindo o parêntese quando houver (ex.: "Dieta mista (oral e enteral)"). Em seguida, na MESMA frase e separada por vírgula, transcreva [GLICEMIA] literalmente. Encerre essa frase com ponto. Depois abra nova frase para a [EVACUAÇÃO], com inicial maiúscula. Se [TGI] contiver texto, transcreva-o na sequência. NUNCA escreva apenas "mista" — o rótulo completo da via é obrigatório.`;
+      INSTRUÇÃO FINAL: Se o campo [TGI] contiver texto, você DEVE transcrevê-lo exatamente após a última evacuação. Se [TGI] estiver vazio, finalize a frase após a [EVACUAÇÃO]. Se [FR] existir, inclua-o na primeira linha logo após a SpO2, sem quebra de linha. Transcreva [VIA DIETA] EXATAMENTE como recebido, incluindo o parêntese quando houver (ex.: "Dieta mista (oral e enteral)"). Em seguida, na MESMA frase e separada por vírgula, transcreva [GLICEMIA] literalmente. Encerre essa frase com ponto. Depois abra nova frase para a [EVACUAÇÃO], com inicial maiúscula. Se [TGI] contiver texto, transcreva-o na sequência. NUNCA escreva apenas "mista" — o rótulo completo da via é obrigatório. Se o campo [PA] NÃO constar dos DADOS CLÍNICOS REAIS, não escreva nada sobre controle pressórico nem sobre pressão arterial: encerre a frase hemodinâmica após o [FC].`;
 
       // 9. LOOP DE MODELOS (GEMINI)
       const models = ["gemini-2.5-flash", "gemini-2.5-pro"];
