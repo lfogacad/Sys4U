@@ -19,6 +19,8 @@ import SeletorUnidade from "./components/SeletorUnidade";
 import ModuloRecepcao from "./components/ModuloRecepcao";
 import GestorDashboard from './components/GestorDashboard';
 import useIdleLogout, { clearSession, isSessionExpired, renovarSessaoAbsoluta, msRestantesAbsoluto, markLogin, getLoginAt } from './hooks/useIdleLogout';
+import NatalOverlay from './components/Natal/NatalOverlay';
+import { natalLigado } from './utils/natal';
 
 // Componente de Segurança (Disjuntor)
 class ErrorBoundary extends React.Component {
@@ -475,6 +477,10 @@ const handleRegister = async (e) => {
           <Route path="/" element={<Navigate to="/hub" />} />
         </Routes>
       </main>
+
+      {/* 🎄 NEVE DECORATIVA — último filho do container raiz.
+          zIndex 70: acima do header (z-30) e abaixo dos modais (z-[100]). */}
+      {natalLigado() && <NatalOverlay zIndex={70} />}
     </div>
   );
 };

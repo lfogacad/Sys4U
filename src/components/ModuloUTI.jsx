@@ -46,6 +46,7 @@ import HemoDashboard from '../features/hemo/HemoDashboard';
 import TechDashboard from '../features/tech/TechDashboard';
 import OverviewTab from './tabs/OverviewTab';
 import { registrarGravadorMetas } from '../utils/metasBridge';
+import LogoNatal from './Natal/LogoNatal';
 
 // ==========================================
 // IMPORTAÇÃO DOS MODAIS (Pop-ups do Sistema)
@@ -6370,16 +6371,24 @@ const userRole = userProfile?.role || userProfile?.perfil;
               <span className="hidden md:inline font-bold text-sm">Painel</span>
             </button>
 
-            <img 
-              src="/logobranca.png" 
-              alt="Sys4U Logo" 
-              className="w-16 h-16 object-contain"
+            <LogoNatal
+              src="/logobranca.png"
+              alt="Sys4U Logo"
+              size={64}
+              girar={23}
+              escala={0.6}
+              offsetX={2}
+              offsetY={-54}
               onError={(e) => {
-                e.target.style.display = 'none';
-                e.target.nextSibling.style.display = 'flex';
+                e.currentTarget.style.visibility = 'hidden';
+                const fb = document.getElementById('logo-sys4u-fallback');
+                if (fb) fb.style.display = 'flex';
               }}
             />
-            <div className="hidden w-16 h-16 border-2 border-white/50 rounded-xl items-center justify-center text-white">
+            <div
+              id="logo-sys4u-fallback"
+              className="hidden w-16 h-16 border-2 border-white/50 rounded-xl items-center justify-center text-white"
+            >
               <Activity size={32} />
             </div>
 
