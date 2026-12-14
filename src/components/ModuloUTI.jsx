@@ -2561,16 +2561,34 @@ MOBILIDADE BASAL: ${admissionData.mobilidadeBasal || "-"}`;
     setPatients(up);
     save(r, "Médico: Realizou a Admissão Completa do Paciente (Pré-UTI, SAPS 3 e Exame Físico)");
 
-    // PARTE 2 — Persiste os campos de admissão de forma autoritativa
-    // (o save() agora não os grava mais, para não sobrescrever edições via Firebase)
+    // PARTE 2 — Persiste os campos de admissão de forma autoritativa.
+    // Inclui o estado da internação: o save() acima pode ser bloqueado pela
+    // guarda id/leito ou pela fila serializada, e statusInternacao dependia
+    // exclusivamente dele.
     let idBruto = r.id !== undefined ? r.id : r.leito;
     const apenasNumero = String(idBruto).replace(/bed_/g, "");
     const numeroFinal = apenasNumero === "0" ? "1" : apenasNumero;
     const docId = `bed_${numeroFinal}`;
+
+    // ⚠️ O save() usa o MESMO docId — se leito e id divergirem, o save é
+    // bloqueado mas esta escrita continua. Por isso o docId vem do id.
     await setDoc(doc(db, "leitos_uti", docId), {
       admissionData: r.admissionData || {},
       admissaoMedica: r.admissaoMedica || {},
-      historiaClinica: r.historiaClinica || ""
+      historiaClinica: r.historiaClinica || "",
+
+      // --- estado da internação (antes só pelo save) ---
+      statusInternacao: "Ativo",
+      nome: r.nome || "",
+      sexo: r.sexo || "",
+      dataNascimento: r.dataNascimento || "",
+      dataInternacao: r.dataInternacao || "",
+      dataInternacaoISO: r.dataInternacaoISO || "",
+      idInternacao: r.idInternacao || "",
+      procedencia: r.procedencia || "",
+      diagnostico: r.diagnostico || "",
+      comorbidades: r.comorbidades || "",
+      saps3: r.saps3 || {}
     }, { merge: true });
 
     // =========================================================================
