@@ -1,12 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { setDoc, doc } from 'firebase/firestore';
 import { AlertCircle, Edit3, X, Sparkles, PlusCircle, ClipboardCheck, Loader2, Plus, FileText, Activity, ChevronDown, 
-         ChevronRight, HeartPulse, Brain, Clock, Pill, CheckCircle, CheckCircle2 } from 'lucide-react';
+         ChevronRight, HeartPulse, Brain, Clock, Pill, CheckCircle, CheckCircle2, FlaskConical } from 'lucide-react';
 import { BH_HOURS, OPCOES_DVA, GLASGOW_AO, GLASGOW_RV, GLASGOW_RM, RASS_OPTS, OPCOES_SEDATIVOS } from '../../constants/clinicalLists';
 import { getAutoSOFA2, getSOFAMortality, calculateNoraDose, getBestGlasgowForSOFA, analyzeOliguriaForSOFA, 
          calculateGlasgowTotal, formatDateDDMM, getDaysD0 } from '../../utils/core';
 import ModalCulturaRapida from '../../components/ModalCulturaRapida';
 import ModalSugestaoATB from "../../components/modals/ModalSugestaoATB";
+import ModalAjusteRenalATB from '../../components/modals/ModalAjusteRenalATB';
 import SofaDashboard from '../../features/medical/SofaDashboard';
 import { ModalPortal } from '../../components/ModuloUTI';
 
@@ -57,6 +58,8 @@ const MedicalDashboard = ({
   });
 
   const [modalCulturaRapida, setModalCulturaRapida] = useState(false);
+
+  const [showAjusteRenalModal, setShowAjusteRenalModal] = useState(false);
 
   // Estado local da História Clínica (digitação instantânea, sem depender do servidor)
   const [historiaLocal, setHistoriaLocal] = useState(currentPatient.historiaClinica || "");
@@ -582,6 +585,13 @@ const diureseStats = typeof analyzeOliguriaForSOFA === 'function' ? analyzeOligu
           <h4 className="text-sm font-bold text-orange-700">Prescrição de Antimicrobianos</h4>
           
           <div className="flex gap-2">
+            {/* AJUSTE RENAL DE ATB */}
+            <button
+              onClick={(e) => { e.preventDefault(); setShowAjusteRenalModal(true); }}
+              className="text-xs bg-cyan-100 text-cyan-800 px-3 py-1 rounded-lg hover:bg-cyan-200 font-bold flex items-center gap-1 transition-colors shadow-sm border border-cyan-200"
+            >
+              <FlaskConical size={14} /> Ajuste Renal
+            </button>
             {/* NOVO BOTÃO DE SUGESTÃO */}
             <button 
               onClick={(e) => { e.preventDefault(); setShowSugestaoModal(true); }} 
@@ -834,7 +844,17 @@ const diureseStats = typeof analyzeOliguriaForSOFA === 'function' ? analyzeOligu
         currentPatient={currentPatient}
         updateNested={updateNested}
       />
-      
+
+      {showAjusteRenalModal && (
+        <ModalPortal>
+          <ModalAjusteRenalATB
+            isOpen={showAjusteRenalModal}
+            onClose={() => setShowAjusteRenalModal(false)}
+            currentPatient={currentPatient}
+          />
+        </ModalPortal>
+      )}
+
     </fieldset>
   );
 };
