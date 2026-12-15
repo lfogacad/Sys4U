@@ -4749,9 +4749,18 @@ const generateNursingAI_Evolution = async (intercorrencias, condutas, cuidadosEn
 
           const aiResponse = d.candidates?.[0]?.content?.parts?.[0]?.text;
           if (aiResponse) {
-            updateNested("enfermagem", "anotacoes", aiResponse.trim());
-            // Salva no banco de dados automaticamente com o carimbo do usuário
-            save(patient, "Enfermagem: Gerou evolução utilizando Inteligência Artificial");
+            const textoIA = aiResponse.trim();
+
+            // ⚠️ `patient` foi capturado no topo desta função, ANTES do updateNested.
+            // Salvá-lo assim gravaria no Firestore o texto ANTERIOR — o texto novo
+            // aparecia na tela e voltava quando o snapshot chegava.
+            // Montamos o objeto já com o texto novo antes de salvar.
+            const pacienteComTexto = {
+              ...patient,
+              enfermagem: { ...(patient.enfermagem || {}), anotacoes: textoIA },
+            };
+            updateNested("enfermagem", "anotacoes", textoIA);
+            save(pacienteComTexto, "Enfermagem: Gerou evolução utilizando Inteligência Artificial");
           }
           success = true;
           break;

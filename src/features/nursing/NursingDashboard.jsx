@@ -3,7 +3,7 @@ import { Shield, UserPlus, UserCheck, Plus, X, Edit3, AlertTriangle, ShieldAlert
 Syringe, Activity, AlertCircle, CheckCircle, ClipboardSignature, Loader2, BrainCircuit, ClipboardList, History,
 Droplets, Ambulance, Bandage, Milk, Droplet, Wind, ChevronDown, ChevronRight, TestTube, Podcast, Slice, Trash2,
 CheckCircle2, Printer, BriefcaseMedical } from 'lucide-react';
-import { collection, onSnapshot, addDoc } from 'firebase/firestore';
+import { collection, onSnapshot, addDoc, doc, updateDoc } from 'firebase/firestore';
 import { db } from '../../config/firebase';
 import { ESCALA_DOR, PRECAUCOES, CARACTERISTICAS_DIURESE } from '../../constants/clinicalLists';
 import ModalChecklistEnfermagem from '../../components/modals/ModalChecklistEnfermagem';
@@ -29,7 +29,63 @@ const NursingDashboard = ({
   isDev  // 👈 ADICIONADO AQUI
 }) => {
 
-    // Ref que SEMPRE guarda o paciente mais recente (evita closure obsoleto na geração por IA)
+  // ============================================================
+  // RASCUNHO LOCAL DA EVOLUÇÃO DE ENFERMAGEM
+  // Enquanto existir, vence o valor vindo do Firestore: impede que
+  // um snapshot reconstrua a textarea com o texto anterior.
+  // ============================================================
+  const [evolucaoDraft, setEvolucaoDraft] = useState(null); // { pacienteId, texto } | null
+
+  const pacienteKey = currentPatient?.id ?? currentPatient?.leito;
+
+  const salvarEvolucaoEnfermagem = async (texto) => {
+    if (!currentPatient) return;
+
+    updateNested("enfermagem", "anotacoes", texto);
+
+    // Mesma normalização de id do save() no ModuloUTI:
+    // id 0 vira leito 1, e o prefixo "bed_" é removido.
+    let idBruto = currentPatient.id !== undefined ? currentPatient.id : currentPatient.leito;
+    const apenasNumero = String(idBruto).replace(/bed_/g, "");
+    const numeroFinal = apenasNumero === "0" ? "1" : apenasNumero;
+
+    // 🛡️ Mesma guarda de integridade do save(): se leito e id divergirem,
+    // o objeto veio de uma cópia defasada de outro leito — não grava.
+    const leitoPayload = Number(
+      String(currentPatient.leito !== undefined ? currentPatient.leito : numeroFinal)
+        .replace(/bed_/g, "")
+        .replace(/\D/g, "")
+    );
+    const leitoDoId = Number(String(numeroFinal).replace(/\D/g, ""));
+    if (
+      Number.isFinite(leitoPayload) && leitoPayload > 0 &&
+      Number.isFinite(leitoDoId) && leitoDoId > 0 &&
+      leitoPayload !== leitoDoId
+    ) {
+      console.error("[SYS4U] Evolução: divergência id/leito — gravação cancelada", {
+        id: currentPatient.id, leito: currentPatient.leito, docId: `bed_${numeroFinal}`,
+      });
+      return;
+    }
+
+    try {
+      // updateDoc com dot-path: grava SÓ "enfermagem.anotacoes".
+      // Não envia o documento inteiro, então não apaga lesoes, historicos
+      // nem compete com a fila serializada do save().
+      await updateDoc(doc(db, "leitos_uti", `bed_${numeroFinal}`), {
+        "enfermagem.anotacoes": texto,
+      });
+
+      // Só libera o rascunho depois do servidor confirmar este texto.
+      // Em caso de erro, o rascunho permanece e o texto não some da tela.
+      setEvolucaoDraft((d) => (d && d.texto === texto ? null : d));
+    } catch (e) {
+      console.error("[SYS4U] Falha ao gravar evolução de enfermagem:", e);
+      alert("Aviso: não foi possível gravar a evolução na nuvem. O texto continua na tela; tente sair do campo novamente.");
+    }
+  };
+
+  // Ref que SEMPRE guarda o paciente mais recente (evita closure obsoleto na geração por IA)
   const currentPatientRef = useRef(currentPatient);
   currentPatientRef.current = currentPatient;
 
@@ -2249,12 +2305,25 @@ return (
                 </button>
               </div>
             </div>
-            <textarea 
-              className="w-full p-3 border rounded-lg h-64 text-sm outline-none focus:ring-2 focus:ring-blue-100 bg-slate-50 focus:bg-white transition-colors whitespace-pre-wrap" 
-              placeholder="Clique no botão acima para gerar a evolução baseada nos dados clínicos, ou digite aqui..." 
-              value={currentPatient.enfermagem?.anotacoes || ""} 
-              onChange={(e) => updateNested("enfermagem", "anotacoes", e.target.value)} 
-              onBlur={() => handleBlurSave("Enfermagem: Editou Evolução de Enfermagem")}
+            <textarea
+              className="w-full p-3 border rounded-lg h-64 text-sm outline-none focus:ring-2 focus:ring-blue-100 bg-slate-50 focus:bg-white transition-colors whitespace-pre-wrap"
+              placeholder="Clique no botão acima para gerar a evolução baseada nos dados clínicos, ou digite aqui..."
+              value={
+                evolucaoDraft && evolucaoDraft.pacienteId === pacienteKey
+                  ? evolucaoDraft.texto
+                  : (currentPatient.enfermagem?.anotacoes || "")
+              }
+              onFocus={() => {
+                setEvolucaoDraft({
+                  pacienteId: pacienteKey,
+                  texto: currentPatient.enfermagem?.anotacoes || "",
+                });
+              }}
+              onChange={(e) => {
+                setEvolucaoDraft({ pacienteId: pacienteKey, texto: e.target.value });
+                updateNested("enfermagem", "anotacoes", e.target.value);
+              }}
+              onBlur={(e) => salvarEvolucaoEnfermagem(e.target.value)}
             />
           </div>
         </>

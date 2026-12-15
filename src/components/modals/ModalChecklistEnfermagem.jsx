@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Activity, ShieldAlert, Syringe, BrainCircuit, AlertCircle, CheckCircle } from 'lucide-react';
-import { collection, addDoc } from 'firebase/firestore';
+import { collection, addDoc, doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../../config/firebase'; 
 
 // Opções com as strings EXATAS do seu banco de dados
@@ -78,11 +78,13 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
   // Cuidados de Enfermagem
   const [cuidadosEnfermagem, setCuidadosEnfermagem] = useState('');
 
-  // Fecha: reseta os refs para a próxima abertura
+  // ── Fecha: reseta refs para a próxima abertura ────────────────
   useEffect(() => {
     if (!isOpen) {
       modalAberturaRef.current = false;
       jaHidratouRef.current = false;
+      baselineRef.current = null;   // nada foi enviado nesta sessão
+      setPronto(false);             // autosave bloqueado até hidratar
     }
   }, [isOpen]);
 
@@ -98,15 +100,34 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
 
     const enf = currentPatient.enfermagem || {};
 
-    // Escalas
-    setBradenData({ percepcaoSensorial: '', umidade: '', atividade: '', mobilidade: '', nutricao: '', friccaoCisalhamento: '' });
-    setMorseData({ historicoDeQuedas: '', diagnosticoSecundario: '', auxilioNaMarcha: '', terapiaEndovenosa: '', marcha: '', estadoMental: '' });
+    // ── Escalas: SEMPRE zeradas a cada abertura ────────────────────
+    // Regra do serviço: Braden e Morse são reavaliados todo dia, mesmo
+    // depois de confirmados. Cada abertura começa em branco e exige
+    // preenchimento completo de novo (o que também mantém a validação
+    // de completude do handleConfirmAndGenerate funcionando).
+    // O registro já confirmado continua salvo em
+    // enfermagem.escalas_diarias[today] e é ele que alimenta a IA.
+    setBradenData({
+      percepcaoSensorial: '',
+      umidade: '',
+      atividade: '',
+      mobilidade: '',
+      nutricao: '',
+      friccaoCisalhamento: '',
+    });
+    setMorseData({
+      historicoDeQuedas: '',
+      diagnosticoSecundario: '',
+      auxilioNaMarcha: '',
+      terapiaEndovenosa: '',
+      marcha: '',
+      estadoMental: '',
+    });
 
-    // Dispositivos
+    // ── Dispositivos ──────────────────────────────────────────────
     const hasActiveCvc = !!enf.cvcData && !enf.cvcRetiradaData;
     const hasActiveShiley = !!enf.shileyData && !enf.shileyRetiradaData;
     const hasActiveSvd = !!enf.svdData && !enf.svdRetiradaData;
-
     setCvcActive(hasActiveCvc);
     setShileyActive(hasActiveShiley);
     setSvdActive(hasActiveSvd);
@@ -116,11 +137,11 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
     setCvcLocal(enf.cvcLocal || '');
     setShileyLocal(enf.shileyLocal || '');
 
-    // Hemodiálise
+    // ── Hemodiálise ──────────────────────────────────────────────
     setHemodialise(enf.hemodialise || false);
     setAcessoHemodialise(enf.acessoHemodialise || '');
 
-    // Avaliação Física
+    // ── Avaliação Física ─────────────────────────────────────────
     setPulsos(enf.pulsos || '');
     setEnchimentoCapilar(enf.enchimentoCapilar || '');
     setSuporteO2(enf.suporteO2 || '');
@@ -134,10 +155,33 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
     setSinaisFlogisticos(enf.sinaisFlogisticos || false);
     setAbdome(enf.abdome || 'Flácido, indolor à palpação, ruídos hidroaéreos presentes');
 
-    // Textos longos
+    // ── Textos longos ────────────────────────────────────────────
     setIntercorrencias(enf.intercorrencias || '');
     setCondutas(enf.condutas || '');
     setCuidadosEnfermagem(enf.cuidadosEnfermagem || '');
+
+    // ── Baseline do autosave: exatamente o que acabou de ser exibido ──
+    // Só o que mudar daqui para frente é considerado edição.
+    baselineRef.current = {
+      intercorrencias: enf.intercorrencias || '',
+      condutas: enf.condutas || '',
+      cuidadosEnfermagem: enf.cuidadosEnfermagem || '',
+      pulsos: enf.pulsos || '',
+      enchimentoCapilar: enf.enchimentoCapilar || '',
+      suporteO2: enf.suporteO2 || '',
+      esforcoRespiratorio: enf.esforcoRespiratorio || '',
+      coloracaoPele: enf.coloracaoPele || '',
+      cianose: enf.cianose || '',
+      ictericia: enf.ictericia || '',
+      diurese: enf.diurese || '',
+      diureseCaracteristica: enf.diureseCaracteristica || '',
+      acessoVenosoStatus: enf.acessoVenosoStatus || '',
+      sinaisFlogisticos: enf.sinaisFlogisticos || false,
+      abdome: enf.abdome || 'Flácido, indolor à palpação, ruídos hidroaéreos presentes',
+      hemodialise: enf.hemodialise || false,
+      acessoHemodialise: enf.acessoHemodialise || '',
+    };
+    setPronto(true);
   }, [isOpen, currentPatient]);
 
   // Cálculos Braden
@@ -174,7 +218,13 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
 
     let auditMessages = [];
 
-    // 1. Salva na coleção externa "indicadores_performance" para o Dashboard de Gestão
+    // 1. Salva na coleção externa "indicadores_performance" (Dashboard de Gestão)
+    //
+    // ⚠️ setDoc com id DETERMINÍSTICO, não addDoc.
+    // Antes, cada clique em "Confirmar e Gerar IA" inseria 2 documentos novos.
+    // Reconfirmar no mesmo dia (corrigir um escore, refazer o plantão) criava
+    // registros duplicados e distorcia as médias de Braden/Morse no painel.
+    // Com id fixo por paciente + tipo + dia, reconfirmar ATUALIZA o registro.
     try {
       const basePayload = {
         cpf: currentPatient.cpf || "",
@@ -183,8 +233,20 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
         nomePaciente: currentPatient.nome || ""
       };
 
-      // Só salva se a escala estiver 100% preenchida
-      if (!Object.values(bradenData).some(v => v === '')) {
+      // Chave estável do paciente: idInternacao > id > cpf > nome.
+      // Sanitizada para virar id de documento válido (Firestore não aceita "/").
+      const chavePaciente = String(
+        currentPatient.idInternacao ||
+        currentPatient.id ||
+        currentPatient.cpf ||
+        currentPatient.nome ||
+        'sem-id'
+      ).replace(/[^A-Za-z0-9_-]/g, '-');
+
+      const bradenCompleto = !Object.values(bradenData).some(v => v === '');
+      const morseCompleto  = !Object.values(morseData).some(v => v === '');
+
+      if (bradenCompleto) {
         const bradenPayload = {
           ...basePayload,
           risco: bradenRisk,
@@ -199,11 +261,15 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
             umidade: BRADEN_OPTS.umidade.find(o => o.v == bradenData.umidade)?.l || ""
           }
         };
-        await addDoc(collection(db, "indicadores_performance"), bradenPayload);
+        await setDoc(
+          doc(db, "indicadores_performance", `braden_${chavePaciente}_${today}`),
+          bradenPayload,
+          { merge: true }
+        );
         auditMessages.push(`Braden salvo (${bradenScore})`);
       }
 
-      if (!Object.values(morseData).some(v => v === '')) {
+      if (morseCompleto) {
         const morsePayload = {
           ...basePayload,
           risco: morseRisk,
@@ -218,7 +284,11 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
             terapiaEndovenosa: MORSE_OPTS.terapiaEndovenosa.find(o => o.v == morseData.terapiaEndovenosa)?.l || ""
           }
         };
-        await addDoc(collection(db, "indicadores_performance"), morsePayload);
+        await setDoc(
+          doc(db, "indicadores_performance", `morse_${chavePaciente}_${today}`),
+          morsePayload,
+          { merge: true }
+        );
         auditMessages.push(`Morse salvo (${morseScore})`);
       }
     } catch (error) {
@@ -280,7 +350,7 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
 
     if (!initialSvd && svdActive) {
       updateNested("enfermagem", "svdData", today);
-      updateNested("enfermagem", "cvcLocal", "");
+      updateNested("enfermagem", "svdLocal", "");
       updateNested("enfermagem", "svdRetiradaData", "");
       auditMessages.push("SVD instalada");
     } else if (initialSvd && !svdActive) {
@@ -333,7 +403,105 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
     if (cuidadosEnfermagem) currentPatient.enfermagem.cuidadosEnfermagem = cuidadosEnfermagem;
 
     // 5. Gera evolução passando os valores diretamente (sem depender do state)
+    // Flush do autosave antes de fechar: o que foi alterado dentro da janela
+    // de debounce (últimos 900 ms) ainda não foi para o Firestore.
+    // Antes, handleConfirmAndGenerate chamava onClose() direto e o timer
+    // morria no desmonte.
     onGenerateAI(intercorrencias, condutas, cuidadosEnfermagem);
+    fecharModal();
+  };
+
+  // ════════════════════════════════════════════════════════════════
+  // AUTOSAVE DA EVOLUÇÃO DIÁRIA  (BRADEN e MORSE ficam de fora)
+  // ----------------------------------------------------------------
+  // ESTE BLOCO PRECISA VIR ANTES DO `return null`.
+  // hooks (useState/useRef/useEffect) não podem ser chamados depois
+  // de um return condicional — o React acusa "Rendered more hooks
+  // than during the previous render" ao abrir/fechar o modal.
+  // ════════════════════════════════════════════════════════════════
+  const [pronto, setPronto] = useState(false);   // hidratação já aplicada?
+  const baselineRef = useRef(null);              // último valor já enviado
+  const timerAutosaveRef = useRef(null);
+
+  const camposAutosave = {
+    intercorrencias,
+    condutas,
+    cuidadosEnfermagem,
+    pulsos,
+    enchimentoCapilar,
+    suporteO2,
+    esforcoRespiratorio,
+    coloracaoPele,
+    cianose,
+    ictericia,
+    diurese,
+    diureseCaracteristica,
+    acessoVenosoStatus,
+    sinaisFlogisticos,
+    abdome,
+    hemodialise,
+    acessoHemodialise,
+  };
+
+  const assinaturaCampos = JSON.stringify(camposAutosave);
+
+  const gravarEvolucaoAgora = () => {
+    if (timerAutosaveRef.current) {
+      clearTimeout(timerAutosaveRef.current);
+      timerAutosaveRef.current = null;
+    }
+    if (!db || !currentPatient) return;
+
+    let num = String(
+      currentPatient.id !== undefined ? currentPatient.id : currentPatient.leito
+    ).replace(/bed_/g, '');
+    if (num === '0') num = '1';
+    if (!/^\d+$/.test(num)) {
+      console.error('[SYS4U] Autosave: id de leito inválido', {
+        id: currentPatient.id, leito: currentPatient.leito,
+      });
+      return;
+    }
+
+    // updateDoc com dot-path: grava SÓ os campos da evolução.
+    // Não envia o documento inteiro, então não apaga lesoes,
+    // escalas_diarias, historicos nem anotacoes.
+    const payload = {};
+    Object.entries(camposAutosave).forEach(([campo, valor]) => {
+      payload[`enfermagem.${campo}`] = valor === undefined || valor === null ? '' : valor;
+    });
+
+    updateDoc(doc(db, 'leitos_uti', `bed_${num}`), payload)
+      .catch((e) => console.error('[SYS4U] Autosave da evolução falhou:', e));
+  };
+
+  useEffect(() => {
+    // Só age depois que a hidratação definiu o baseline.
+    if (!isOpen || !pronto || !baselineRef.current) return;
+
+    const alterados = Object.entries(camposAutosave)
+      .filter(([campo, valor]) => baselineRef.current[campo] !== valor);
+
+    if (alterados.length === 0) return;   // nada mudou → nenhuma escrita
+
+    // (1) Estado do pai em sincronia, para o save() de finalização
+    //     não regravar os valores anteriores.
+    alterados.forEach(([campo, valor]) => {
+      updateNested('enfermagem', campo, valor);
+      baselineRef.current[campo] = valor;
+    });
+
+    // (2) Firestore com debounce de 900 ms.
+    timerAutosaveRef.current = setTimeout(gravarEvolucaoAgora, 900);
+
+    return () => {
+      if (timerAutosaveRef.current) clearTimeout(timerAutosaveRef.current);
+    };
+  }, [assinaturaCampos, isOpen, pronto]);
+
+  // Flush ao fechar: não perde o que foi alterado nos últimos 900 ms.
+  const fecharModal = () => {
+    gravarEvolucaoAgora();
     onClose();
   };
 
@@ -348,7 +516,7 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
             <Activity size={24} />
             <h2 className="text-lg font-black tracking-wide">Evolução Diária da Enfermagem</h2>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-white/20 rounded-lg transition-colors"><X size={24} /></button>
+          <button onClick={fecharModal} className="p-1 hover:bg-white/20 rounded-lg transition-colors"><X size={24} /></button>
         </div>
 
         <div className="p-6 overflow-y-auto bg-slate-50 space-y-6">
@@ -702,7 +870,7 @@ const ModalChecklistEnfermagem = ({ isOpen, onClose, currentPatient, updateNeste
         </div>
 
         <div className="bg-white border-t border-slate-200 p-4 flex justify-end gap-3">
-          <button onClick={onClose} className="px-5 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-slate-100 transition-colors">Cancelar</button>
+          <button onClick={fecharModal} className="px-5 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-slate-100 transition-colors">Cancelar</button>
           <button onClick={handleConfirmAndGenerate} className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-md transition-colors flex items-center gap-2">
             <BrainCircuit size={18} /> Confirmar e Gerar IA
           </button>
