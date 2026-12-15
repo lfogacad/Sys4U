@@ -675,8 +675,7 @@ const NursingDashboard = ({
         total: totalBarreiras,
         cumpridas: barreirasFeitas,
         todasCumpridas: todasBarreirasOK,
-        resumo: `${barreirasFeitas}/${totalBarreiras}${todasBarreirasOK ? ' ✅' : ' ❌'}`
-      }
+        resumo: `${barreirasFeitas}/${totalBarreiras}` }
     };
 
     // Histórico do paciente
@@ -821,7 +820,7 @@ const NursingDashboard = ({
         total,
         cumpridos,
         todosCumpridos: cumpridos === total,
-        resumo: `${cumpridos}/${total}${cumpridos === total ? ' ✅' : ' ❌'}`
+        resumo: `${cumpridos}/${total}`
       },
       observacao: modalSVD.observacao
     };
@@ -881,7 +880,7 @@ const NursingDashboard = ({
         total,
         cumpridos,
         todosCumpridos: cumpridos === total,
-        resumo: `${cumpridos}/${total}${cumpridos === total ? ' ✅' : ' ❌'}`
+        resumo: `${cumpridos}/${total}`
       },
       observacao: modalManutencaoSVD.observacao
     };
@@ -1270,7 +1269,7 @@ const NursingDashboard = ({
     </div>
     <div class="info-item">
       <span class="tag">Punção Única</span>
-      <span class="value">${ultimo.puncaoUnica ? 'Sim ✅' : 'Não ❌'}</span>
+      <span class="value">${ultimo.puncaoUnica ? 'Sim' : 'Não'}</span>
     </div>
     ${ultimo.quantasPuncoes ? `<div class="info-item"><span class="tag">Nº de Pungões</span><span class="value">${ultimo.quantasPuncoes}</span></div>` : ''}
     ${ultimo.dificuldades ? `<div class="info-item" style="flex:2"><span class="tag">Dificuldades</span><span class="value">${ultimo.dificuldades}</span></div>` : ''}
@@ -1286,14 +1285,14 @@ const NursingDashboard = ({
         <tr>
           <td style="text-align:center">${i + 1}</td>
           <td>${b.label || b.item || 'Item'}</td>
-          <td style="text-align:center">${b.cumprida ? '<span class="status-ok">✅ Sim</span>' : '<span class="status-no">❌ Não</span>'}</td>
+          <td style="text-align:center">${b.cumprida ? '<span class="status-ok">Sim</span>' : '<span class="status-no">Não</span>'}</td>
         </tr>
       `).join('')}
     </tbody>
   </table>
 
   <div class="resultado-box">
-    <div class="big">${cumpridas} / ${totalBarreiras} — ${todasOK ? '✅ CONFORME' : '❌ NÃO CONFORME'}</div>
+    <div class="big">${cumpridas} / ${totalBarreiras} — ${todasOK ? 'CONFORME' : 'NÃO CONFORME'}</div>
     <div class="small">Barreiras de prevenção de infecção relacionada a CVC</div>
   </div>
 
@@ -1411,7 +1410,7 @@ const NursingDashboard = ({
     </div>
     <div class="info-item">
       <span class="tag">Punção Única</span>
-      <span class="value">${registro.puncaoUnica ? 'Sim ✅' : 'Não ❌'}</span>
+      <span class="value">${registro.puncaoUnica ? 'Sim' : 'Não'}</span>
     </div>
     ${registro.quantasPuncoes ? `<div class="info-item"><span class="tag">Nº de Pungões</span><span class="value">${registro.quantasPuncoes}</span></div>` : ''}
     ${registro.dificuldades ? `<div class="info-item" style="flex:2"><span class="tag">Dificuldades</span><span class="value">${registro.dificuldades}</span></div>` : ''}
@@ -1426,14 +1425,14 @@ const NursingDashboard = ({
         <tr>
           <td style="text-align:center">${i + 1}</td>
           <td>${b.label || b.item || 'Item'}</td>
-          <td style="text-align:center">${b.cumprida ? '<span class="status-ok">✅ Sim</span>' : '<span class="status-no">❌ Não</span>'}</td>
+          <td style="text-align:center">${b.cumprida ? '<span class="status-ok">Sim</span>' : '<span class="status-no">Não</span>'}</td>
         </tr>
       `).join('')}
     </tbody>
   </table>
 
   <div class="resultado-box">
-    <div class="big">${cumpridas} / ${totalBarreiras} — ${todasOK ? '✅ CONFORME' : '❌ NÃO CONFORME'}</div>
+    <div class="big">${cumpridas} / ${totalBarreiras} — ${todasOK ? 'CONFORME' : 'NÃO CONFORME'}</div>
     <div class="small">Barreiras de prevenção de infecção relacionada a CVC</div>
   </div>
 
@@ -1523,9 +1522,9 @@ const NursingDashboard = ({
   </div>
   <div class="section-title">Lista de Verificação — Conformidade</div>
   <table class="checklist"><thead><tr><th style="width:30px">#</th><th>Item</th><th style="width:100px;text-align:center">Cumprida</th></tr></thead><tbody>
-    ${itens.map((b, i) => `<tr><td style="text-align:center">${i+1}</td><td>${b.label || b.item}</td><td style="text-align:center">${b.cumprida ? '<span class="status-ok">✅ Sim</span>' : '<span class="status-no">❌ Não</span>'}</td></tr>`).join('')}
+    ${itens.map((b, i) => `<tr><td style="text-align:center">${i+1}</td><td>${b.label || b.item}</td><td style="text-align:center">${b.cumprida ? '<span class="status-ok">Sim</span>' : '<span class="status-no">Não</span>'}</td></tr>`).join('')}
   </tbody></table>
-  <div class="resultado-box"><div class="big">${cumpridos} / ${total} — ${todasOK ? '✅ CONFORME' : '❌ NÃO CONFORME'}</div><div class="small">Checklist de passagem de SVD</div></div>
+  <div class="resultado-box"><div class="big">${cumpridos} / ${total} — ${todasOK ? 'CONFORME' : 'NÃO CONFORME'}</div><div class="small">Checklist de passagem de SVD</div></div>
   ${registro.observacao ? `<div class="section-title">Observações</div><div class="obs-box">${registro.observacao}</div>` : ''}
   <div class="section-title">Assinatura do Profissional</div>
   <div class="assinatura">

@@ -445,6 +445,7 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
   });
   const [salvandoCarrinho, setSalvandoCarrinho] = useState(false);
 
+  const [salvandoGeladeira, setSalvandoGeladeira] = useState(false);
   const [modalGeladeiraAberto, setModalGeladeiraAberto] = useState(false);
   const [modalGeladeira, setModalGeladeira] = useState({
     horario: '',
@@ -1925,20 +1926,37 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     });
   };
 
+  // Data LOCAL (America/Manaus). new Date().toISOString() devolve UTC:
+  // após 20h locais ele grava a data de AMANHÃ e o registro some da lista do dia.
+  const dataLocalISO = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
   const salvarCarrinhoEMG = async () => {
     if (!formCarrinho.horario) {
       alert('Selecione o horário da verificação.');
       return;
     }
+    if (salvandoCarrinho) return; // trava duplo toque
 
     setSalvandoCarrinho(true);
 
     try {
-      const hoje = new Date().toISOString().split('T')[0];
+      const hoje = dataLocalISO();
+      const numCarrinho = formCarrinho.carrinhoNumero || '1';
+      const hora = formCarrinho.horario;
+
+      // 🔑 ID DETERMINÍSTICO: mesma data + mesmo horário + mesmo carrinho
+      // grava SEMPRE no mesmo documento. Antes era addDoc — cada tentativa
+      // criava um documento novo, então repetir duplicava em vez de corrigir.
+      const docId = `emg_${hoje}_${hora.replace(':', '')}_c${numCarrinho}`;
+
       const registro = {
+        id: docId,
         data: hoje,
-        horario: formCarrinho.horario,
-        carrinhoNumero: formCarrinho.carrinhoNumero || '1',
+        horario: hora,
+        carrinhoNumero: numCarrinho,
         lacreCarrinho: formCarrinho.lacreCarrinho || '',
         lacreCaixa: formCarrinho.lacreCaixa || '',
         laringoscopio: formCarrinho.laringoscopio || '',
@@ -1946,12 +1964,13 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
         gelCondutor: formCarrinho.gelCondutor || '',
         tabua: formCarrinho.tabua || '',
         preenchidoPor: userProfile?.nome || 'Não identificado',
-        criadoEm: new Date()
+        criadoEm: new Date(),
+        atualizadoEm: new Date(),
       };
 
-      await addDoc(collection(db, "carrinho_emg"), registro);
+      await setDoc(doc(db, 'carrinho_emg', docId), registro, { merge: true });
 
-      handleBlurSave(`Carrinho EMG: Verificação às ${formCarrinho.horario} por ${userProfile?.nome || 'N/I'}`);
+      handleBlurSave(`Carrinho EMG: Verificação às ${hora} por ${userProfile?.nome || 'N/I'}`);
 
       setModalCarrinhoAberto(false);
       setFormCarrinho({
@@ -1965,29 +1984,48 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
         tabua: ''
       });
     } catch (error) {
-      console.error("Erro ao salvar carrinho:", error);
-      alert('Erro ao salvar. Tente novamente.');
+      console.error('Erro ao salvar carrinho EMG:', error);
+      alert(`Erro ao salvar o carrinho EMG: ${error?.message || 'tente novamente'}`);
     } finally {
       setSalvandoCarrinho(false);
     }
   };
 
   const salvarGeladeira = async () => {
-    if (!modalGeladeira.horario || !modalGeladeira.temperatura) return;
+    const temp = modalGeladeira.temperatura;
+    // String vazia ou null bloqueiam. Temperatura 0 °C é válida e precisa passar
+    // (o teste `!temp` rejeitava 0, que é truthy-false em JS).
+    if (!modalGeladeira.horario || temp === '' || temp === null || temp === undefined) {
+      alert('Informe o horário e a temperatura da geladeira.');
+      return;
+    }
+    if (salvandoGeladeira) return;
+
+    setSalvandoGeladeira(true);
 
     try {
-      const hoje = new Date().toISOString().split('T')[0];
-      await addDoc(collection(db, 'geladeira'), {
+      const hoje = dataLocalISO();
+      const hora = modalGeladeira.horario;
+      const docId = `geladeira_${hoje}_${hora.replace(':', '')}`;
+
+      await setDoc(doc(db, 'geladeira', docId), {
+        id: docId,
         data: hoje,
-        horario: modalGeladeira.horario,
-        temperatura: modalGeladeira.temperatura,
+        horario: hora,
+        temperatura: temp,
         preenchidoPor: userProfile?.nome || 'Não identificado',
         timestamp: new Date().toISOString(),
-      });
+        atualizadoEm: new Date(),
+      }, { merge: true });
+
       setModalGeladeiraAberto(false);
       setModalGeladeira({ horario: '', temperatura: '', preenchidoPor: '' });
     } catch (err) {
       console.error('Erro ao salvar geladeira:', err);
+      // Antes era silencioso: falhava e ninguém sabia, então repetia o salvamento.
+      alert(`Erro ao salvar a temperatura da geladeira: ${err?.message || 'tente novamente'}`);
+    } finally {
+      setSalvandoGeladeira(false);
     }
   };
 
@@ -4331,28 +4369,19 @@ ${conduta}
       if (epBradicardia > 0) parts.push(epBradicardia === 1 ? "1 episódio de bradicardia" : "Bradicárdica");
       fcStatus = parts.join(" e ");
     }
-    // Status de FR
+    // Status de FR — CLASSIFICAÇÃO por episódios, sem valores numéricos.
+    // Limiar: 2 ou mais episódios (mesmo critério da regra 8 para FC e PA).
     let frStatus;
-    if (epTaquipneia === 0 && epBradipneia === 0) {
-      frStatus = isFem ? "Eupneica" : "Eupneico";
-    } else {
-      const parts = [];
-      if (epTaquipneia > 0) parts.push(epTaquipneia === 1 ? "1 episódio de taquipneia" : "Taquipneica");
-      if (epBradipneia > 0) parts.push(epBradipneia === 1 ? "1 episódio de bradipneia" : "Bradipneica");
-      frStatus = parts.join(" e ");
-    }
-    // Status de SpO2
-    let spo2Status = "sem registro de SpO2";
-    if (hasSpo2) {
-      if (epSpo2Rasa === 0 && epSpo2Baixa === 0) {
-        spo2Status = "boa saturação periférica";
-      } else {
-        const parts = [];
-        if (epSpo2Baixa > 0) parts.push(epSpo2Baixa === 1 ? "1 episódio de baixa SpO2" : "baixa SpO2");
-        if (epSpo2Rasa > 0) parts.push(epSpo2Rasa === 1 ? "1 episódio de SpO2 rasa" : "SpO2 rasa");
-        spo2Status = parts.join(" e ");
-      }
-    }
+    if (epTaquipneia >= 2) frStatus = isFem ? "Taquipneica" : "Taquipneico";
+    else if (epBradipneia >= 2) frStatus = isFem ? "Bradipneica" : "Bradipneico";
+    else frStatus = isFem ? "Eupneica" : "Eupneico";
+
+    // Status de SpO₂ — CLASSIFICAÇÃO por episódios, sem valores numéricos.
+    let spo2Status;
+    if (!hasSpo2) spo2Status = "sem registro de SpO₂";
+    else if (epSpo2Baixa >= 2) spo2Status = "SpO₂ baixa";
+    else if (epSpo2Rasa >= 2) spo2Status = "SpO₂ rasa";
+    else spo2Status = "boa saturação periférica";
     // Status de PA
     let paStatus;
     if (epHipotensao === 0 && epHipertensao === 0) {
@@ -4373,34 +4402,26 @@ ${conduta}
       if (epHipotermia > 0) parts.push(epHipotermia === 1 ? "1 episódio de hipotermia" : "hipotérmico");
       tempStatus = parts.join(" e ");
     }
-    // 3. RESPIRATÓRIO — frase única, determinística, sem duplicidade
+    // 3. RESPIRATÓRIO — suporte + classificação + SpO₂ + secreção.
+    // SEM valor de FR e SEM valor de SpO₂ (regra clínica do serviço).
     const secrecaoTexto = p.physio?.secrecao
       ? `presença de secreção (${p.physio?.secrecaoAspecto || "N/A"}, ${p.physio?.secrecaoColoracao || "N/A"}${p.physio?.secrecaoQuantidade ? `, ${p.physio.secrecaoQuantidade}` : ""})`
       : "sem evidência de secreções em via aérea";
 
-    const frTexto = frMin > 0 ? (frMin === frMax ? `${frMin}` : `${frMin}-${frMax}`) : "n/r";
-
-    const ESFORCO_FRASE = {
-      leve: "com esforço ventilatório leve",
-      moderado: "com esforço ventilatório moderado",
-      severo: "com esforço ventilatório severo",
-      sem_esforco: "sem esforço ventilatório",
-    };
-    const esforcoEnfNorm = normaliza(enfEnf.esforcoRespiratorio || "").replace(/\s+/g, "_");
-    // Em VM / VNI / TQT o esforço não é avaliável → omite
-    const esforcoFrase = (ehSuporteVentilatorio || !esforcoEnfNorm)
-      ? ""
-      : (ESFORCO_FRASE[esforcoEnfNorm] || `com esforço ventilatório ${minus(enfEnf.esforcoRespiratorio)}`);
-
-    const spo2ComValor = spo2Min < 100 ? `${spo2Status} (SpO₂ mínima de ${spo2Min}%)` : spo2Status;
+    // Esforço só entra quando é anormal e fora de suporte ventilatório —
+    // "sem esforço" ao lado de "eupneico" seria redundante.
+    const esforcoNorm = normaliza(enfEnf.esforcoRespiratorio || "");
+    const esforcoFrase = (!ehSuporteVentilatorio && ["leve", "moderado", "severo"].includes(esforcoNorm))
+      ? `com esforço ventilatório ${esforcoNorm}`
+      : "";
 
     const respFrase = [
       `Em ${suporteO2Frase}`,
+      minus(frStatus),
+      minus(spo2Status),
       esforcoFrase,
-      `FR de ${frTexto} ipm`,
-      spo2ComValor,
       secrecaoTexto,
-    ].filter(Boolean).join(', ') + '.';
+    ].filter(Boolean).join(", ") + ".";
     // 4. CARDIOVASCULAR
     const usaDVA = p.cardio?.dva === true;
     let hemodinamicaStatus = "Compensado hemodinamicamente";
@@ -4427,34 +4448,221 @@ ${conduta}
     const paStatusOld = (pasMin > 0 && pasMin < 90) ? (isFem ? "hipotensa" : "hipotenso") : (pasMax > 160 ? (isFem ? "hipertensa" : "hipertenso") : (isFem ? "normotensa" : "normotenso"));
     const dvaFrase = usaDVA ? `(em uso de DVA: ${p.cardio?.drogasDVA?.join(", ") || "N/A"})` : "(sem uso de DVA)";
     const cardioFrase = `${hemodinamicaStatus} ${dvaFrase}, apresentando-se ${fcStatusOld} e ${paStatusOld}`;
-    // 5. DIGESTÓRIO
-    const temRegistroPositivo = (valor) => {
-      if (!valor) return false;
-      const texto = String(valor).trim().toLowerCase();
-      if (texto === "" || texto === "0" || texto === "n" || texto === "nao" || texto === "não" || texto === "-") return false;
-      return true; 
+    // 5. DIGESTÓRIO — MESMA lógica da evolução médica (dia assistencial 07h→06h).
+    // Ordem de precedência da última evacuação:
+    //   1) bh atual ................................ evacuou hoje
+    //   2) bh_previous na madrugada 00h-06h ........ evacuou hoje
+    //   3) bh_previous fora da madrugada ........... evacuou há 1 dia
+    //   4) historico_bh (dia mais recente) ......... evacuou há N dias
+    //   5) gastro.dataUltimaEvacuacao .............. N dias (cálculo)
+    //   6) nenhuma ................................. sem registro
+    const EH_MADRUGADA = (h) => {
+      const m = String(h).match(/(\d{1,2})/);
+      return m ? Number(m[1]) < 7 : false;
     };
-    let temVomitoNoBH = false, temDiarreiaNoBH = false, temEvacuacaoNoBH = false; 
-    if (p.bh?.losses) {
-      Object.values(p.bh.losses).forEach(hora => {
-        if (!hora) return;
-        if (temRegistroPositivo(hora["Vômitos"]) || temRegistroPositivo(hora["Vomitos"])) temVomitoNoBH = true;
-        if (temRegistroPositivo(hora["Diarreia"]) || temRegistroPositivo(hora["Diarréia"])) temDiarreiaNoBH = true;
-        if (temRegistroPositivo(hora["Evacuação"]) || temRegistroPositivo(hora["Evacuacao"]) || temRegistroPositivo(hora["Fezes"])) temEvacuacaoNoBH = true;
-      });
+    const valorPositivo = (v) => {
+      const s = String(v ?? "").trim().toLowerCase();
+      if (!s) return false;
+      if (["não","nao","n","-","0","0,0","ausente","nega","negado","sem","nunca","nenhuma","nenhum","n/a","na"].includes(s)) return false;
+      if (/^\+{1,}$/.test(s)) return true;
+      if (["s","sim","presente","positivo","normal","ok","realizado","fez"].includes(s)) return true;
+      const num = parseFloat(s.replace(",", "."));
+      return !isNaN(num) ? num > 0 : false;
+    };
+    const lerPerda = (cel, perda) => {
+      if (!cel) return undefined;
+      if (perda === "Vômitos") return cel["Vômitos"] ?? cel["Vômito"] ?? cel["Vomitos"] ?? cel["Vomito"];
+      if (perda === "Diarreia") return cel["Diarreia"] ?? cel["Diarreias"];
+      if (perda === "Evacuação") return cel["Evacuação"] ?? cel["Evacuacao"] ?? cel["Fezes"];
+      return cel[perda];
+    };
+    const temPerdaEmHoras = (bh, perda, filtroHora) => {
+      if (!bh || !bh.losses) return false;
+      for (const h of Object.keys(bh.losses)) {
+        if (filtroHora && !filtroHora(h)) continue;
+        if (valorPositivo(lerPerda(bh.losses[h] || {}, perda))) return true;
+      }
+      return false;
+    };
+    const perdaHoje = (perda) =>
+      temPerdaEmHoras(p.bh, perda, null) ||
+      temPerdaEmHoras(p.bh_previous, perda, EH_MADRUGADA);
+    const perdaOntem = (perda) =>
+      temPerdaEmHoras(p.bh_previous, perda, (h) => !EH_MADRUGADA(h));
+    const evacNoBH = (bh, somenteMadrugada) => {
+      if (!bh || !bh.losses) return null;
+      const horas = Object.keys(bh.losses).sort().reverse();
+      for (const h of horas) {
+        if (somenteMadrugada && !EH_MADRUGADA(h)) continue;
+        if (valorPositivo(lerPerda(bh.losses[h] || {}, "Evacuação"))) return h;
+      }
+      return null;
+    };
+    const diasEvacNoHistorico = () => {
+      const hist = p.historico_bh;
+      if (!Array.isArray(hist) || !hist.length) return null;
+      let menor = null;
+      for (const item of hist) {
+        if (!item || !item.losses) continue;
+        if (!evacNoBH(item, false)) continue;
+        let dRef = null;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
+          const [y, m, d] = item.date.split("-");
+          dRef = new Date(Number(y), Number(m) - 1, Number(d));
+        } else {
+          const mm = String(item.date).match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
+          if (mm) {
+            const ano = mm[3] ? (mm[3].length === 2 ? 2000 + Number(mm[3]) : Number(mm[3])) : new Date().getFullYear();
+            dRef = new Date(ano, Number(mm[2]) - 1, Number(mm[1]));
+          }
+        }
+        if (!dRef) continue;
+        const hoje0 = new Date();
+        hoje0.setHours(0, 0, 0, 0);
+        const d = Math.round((hoje0.getTime() - dRef.getTime()) / 86400000);
+        if (d < 0) continue;
+        if (menor === null || d < menor) menor = d;
+      }
+      return menor;
+    };
+
+    let evacDias = null;
+    if (evacNoBH(p.bh, false)) {
+      evacDias = 0;
+    } else if (evacNoBH(p.bh_previous, true)) {
+      evacDias = 0;
+    } else if (evacNoBH(p.bh_previous, false)) {
+      evacDias = 1;
+    } else {
+      const dHist = diasEvacNoHistorico();
+      if (dHist !== null) {
+        evacDias = dHist;
+      } else {
+        const dataEvac = p.gastro?.dataUltimaEvacuacao;
+        if (dataEvac && typeof calculateEvacDays === "function") {
+          const calc = calculateEvacDays(dataEvac);
+          const n = parseInt(String(calc).replace(/\D/g, ""), 10);
+          if (!isNaN(n)) evacDias = n;
+        }
+      }
     }
-    const viaDieta = p.nutri?.via ? p.nutri.via : "via não especificada";
-    const sneTexto = p.enfermagem?.sneData ? `Sonda Nasoenteral (SNE) a ${p.enfermagem.sneCm || "NT"}cm em uso. ` : "";
-    const dataEvac = p.gastro?.dataUltimaEvacuacao;
-    let evacDaysStr = dataEvac 
-      ? (typeof calculateEvacDays === 'function' ? calculateEvacDays(dataEvac) : dataEvac)
-      : "sem registro de evacuações durante essa internação";
-    if (temEvacuacaoNoBH) evacDaysStr = "hoje";
+
+    const evacTexto = evacDias === null
+      ? "sem registro nesta internação"
+      : evacDias === 0
+        ? "hoje"
+        : evacDias === 1
+          ? "há 1 dia"
+          : `há ${evacDias} dias`;
+
+    // Vômitos e diarreia: somente hoje ou ontem
+    const quandoPerda = (perda) => {
+      if (perdaHoje(perda)) return "hoje";
+      if (perdaOntem(perda)) return "ontem";
+      return "";
+    };
+    const partesTGI = [];
+    const vomitoText = quandoPerda("Vômitos");
+    const diarreiaText = quandoPerda("Diarreia");
+    if (vomitoText) partesTGI.push(`vômito ${vomitoText}`);
+    if (diarreiaText) partesTGI.push(`diarreia ${diarreiaText}`);
     let tgiIntercorrencias = "";
-    if (temVomitoNoBH && temDiarreiaNoBH) tgiIntercorrencias = " Houve registro de vômitos e diarreia.";
-    else if (temVomitoNoBH) tgiIntercorrencias = " Houve registro de vômito.";
-    else if (temDiarreiaNoBH) tgiIntercorrencias = " Houve registro de diarreia.";
-    const digestorioFrase = `Dieta via ${viaDieta}. ${sneTexto}Última evacuação: ${evacDaysStr}.${tgiIntercorrencias}`;
+    if (partesTGI.length === 1) tgiIntercorrencias = ` Houve registro de ${partesTGI[0]}.`;
+    else if (partesTGI.length === 2) tgiIntercorrencias = ` Houve registro de ${partesTGI[0]} e ${partesTGI[1]}.`;
+
+    // ---------- GLICEMIA (HGT) — episódios do dia assistencial ----------
+    // Mesma lógica da evolução médica. Fonte: bh do dia assistencial (07h D-1 → 06h D).
+    // Chave no BH: qualquer campo que comece com "HGT" (ex.: "HGT (mg/dL)").
+    // Limiares: hipoglicemia < 70 | hiperglicemia > 180 mg/dL.
+    // Deduplicação por hora: se o campo aparecer em mais de uma categoria na
+    // mesma hora, conta uma única vez.
+    const LIMIAR_HIPO = 70;
+    const LIMIAR_HIPER = 180;
+    const ehChaveHGT = (k) => /^hgt/i.test(String(k || "").trim());
+
+    const coletarHGTPorHora = (bh) => {
+      const achados = [];
+      if (!bh || typeof bh !== "object") return achados;
+      const horasVistas = new Set();
+      ["gains", "losses", "vitals"].forEach((cat) => {
+        const mapa = bh[cat];
+        if (!mapa || typeof mapa !== "object") return;
+        Object.keys(mapa).forEach((hora) => {
+          if (horasVistas.has(hora)) return;
+          const celulas = mapa[hora];
+          if (!celulas || typeof celulas !== "object") return;
+          const chaveHGT = Object.keys(celulas).find(ehChaveHGT);
+          if (!chaveHGT) return;
+          const v = safeNum(celulas[chaveHGT]);
+          if (!(v > 0)) return;
+          horasVistas.add(hora);
+          achados.push({ hora, valor: v });
+        });
+      });
+      return achados;
+    };
+
+    const hgtHoras = coletarHGTPorHora(p.bh);
+    const episodiosHipo = hgtHoras.filter((r) => r.valor < LIMIAR_HIPO).length;
+    const episodiosHiper = hgtHoras.filter((r) => r.valor > LIMIAR_HIPER).length;
+
+    let glicemiaStatus = "";
+    if (episodiosHipo > 0 && episodiosHiper > 0) {
+      // Tipos mistos: disglicemia tem precedência
+      glicemiaStatus = "apresentando disglicemia";
+    } else if (episodiosHipo >= 2) {
+      glicemiaStatus = isFem ? "manteve-se hipoglicêmica" : "manteve-se hipoglicêmico";
+    } else if (episodiosHiper >= 2) {
+      glicemiaStatus = isFem ? "manteve-se hiperglicêmica" : "manteve-se hiperglicêmico";
+    } else if (episodiosHipo === 1) {
+      glicemiaStatus = "apresentou um episódio de hipoglicemia";
+    } else if (episodiosHiper === 1) {
+      glicemiaStatus = "apresentou um episódio de hiperglicemia";
+    } else if (hgtHoras.length > 0) {
+      // Nenhum HGT registrado → string vazia: não afirma controle glicêmico
+      glicemiaStatus = isFem ? "manteve-se euglicêmica" : "manteve-se euglicêmico";
+    }
+
+    // Frase pronta — maiúscula inicial e ponto final (a IA copia literalmente)
+    const glicemiaFrase = glicemiaStatus
+      ? `${glicemiaStatus.charAt(0).toUpperCase()}${glicemiaStatus.slice(1)}.`
+      : "";
+
+    // VIA DE DIETA — idêntica à médica: via + viasMistas
+    const formatarViaDieta = (nutri) => {
+      const n = nutri || {};
+      const bruto = String(n.via || "").trim();
+      const juntar = (lista) =>
+        lista.length === 1 ? lista[0]
+          : lista.length === 2 ? `${lista[0]} e ${lista[1]}`
+            : `${lista.slice(0, -1).join(", ")} e ${lista[lista.length - 1]}`;
+      const norm = (s) =>
+        String(s ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+      const viaNorm = norm(bruto);
+      if (!viaNorm) return "Dieta não informada";
+      if (["zero", "dieta zero", "jejum", "npo", "nvpo"].includes(viaNorm)) return "Dieta zero";
+      if (viaNorm === "mista" || viaNorm === "dieta mista") {
+        const ORDEM = ["oral", "enteral", "parenteral"];
+        const marcadas = (Array.isArray(n.viasMistas) ? n.viasMistas : [])
+          .map(norm)
+          .filter((v) => ORDEM.includes(v));
+        const vias = ORDEM.filter((v) => marcadas.includes(v));
+        if (vias.length === 0) {
+          console.warn("[EVOLUCAO-ENF] via = Mista sem viasMistas preenchido — saída sem composição.");
+          return "Dieta mista";
+        }
+        if (vias.length === 1) return `Dieta ${vias[0]}`;
+        return `Dieta mista (${juntar(vias)})`;
+      }
+      return `Dieta ${viaNorm}`;
+    };
+    const viaDieta = formatarViaDieta(p.nutri);
+
+    const sneTexto = p.enfermagem?.sneData
+      ? ` Sonda nasoenteral (SNE) a ${p.enfermagem.sneCm || "NT"} cm em uso.`
+      : "";
+
+    const digestorioFrase = `${viaDieta}.${sneTexto} Última evacuação: ${evacTexto}.${tgiIntercorrencias}`;
     // 6. GENITURINÁRIO
     let diureseStatus = "débito urinário não calculado";
     if (typeof calculateDiurese12hMlKgH === "function") {
@@ -4508,7 +4716,29 @@ ${conduta}
       ...(p.enfermagem?.drenoTipo ? [`- Dreno ${p.enfermagem.drenoTipo}`] : []),
     ].filter(Boolean);
     // 9. REGISTROS DE ENFERMAGEM (Eventos dos Modais - SOMENTE HOJE)
+    // ------------------------------------------------------------------
+    // Texto FORMAL, em frases completas, SEM ícones/emoji.
+    // Os campos gravados pelos modais trazem " ✅"/" ❌" dentro de itens.resumo,
+    // por isso todo valor passa por removerIcones() antes de entrar na frase.
+    // ------------------------------------------------------------------
+    const removerIcones = (t) => String(t ?? '')
+      .replace(/[\u2705\u274C\u274E\u2714\u2716\u2717\u2718\u26A0\u2757\u2755\u2139\uFE0F\u200D]/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\s+([,.;:])/g, '$1')
+      .trim();
+
+    // Converte { total, cumpridos } em texto de conformidade, sem símbolos.
+    const textoChecklist = (dados, rotulo = 'checklist') => {
+      const total = Number(dados?.total || 0);
+      const cumpridos = Number(dados?.cumpridos || 0);
+      if (!total) return '';
+      return cumpridos === total
+        ? `${rotulo} com todos os ${total} itens cumpridos`
+        : `${rotulo} com ${cumpridos} de ${total} itens cumpridos`;
+    };
+
     const eventosRegistros = [];
+
     const filtrarHoje = (historico) => {
       if (!Array.isArray(historico)) return [];
       return historico
@@ -4519,99 +4749,170 @@ ${conduta}
         })
         .sort((a, b) => (a.horario || a.horarioInicio || '').localeCompare(b.horario || b.horarioInicio || ''));
     };
-    // Manutenção SVD
-    const svdsHoje = filtrarHoje(p.enfermagem?.historicoManutencaoSVD);
-    svdsHoje.forEach(ultimoSVD => {
-      const todosCumpridos = ultimoSVD.itens?.todosCumpridos ? '✅' : '❌';
-      eventosRegistros.push(`- Manutenção SVD ${ultimoSVD.horario} — ${ultimoSVD.itens?.resumo || 'N/A'} ${todosCumpridos}${ultimoSVD.unidadeInserção ? ` (inserido na ${ultimoSVD.unidadeInserção})` : ''}${ultimoSVD.tipoSonda ? ` — Sonda ${ultimoSVD.tipoSonda}` : ''}`);
+
+    // Manutenção de SVD
+    filtrarHoje(p.enfermagem?.historicoManutencaoSVD).forEach(m => {
+      const checklist = textoChecklist(m.itens, 'checklist de manutenção');
+      const unidade = m.unidadeInserção ? `, inserida em ${removerIcones(m.unidadeInserção)}` : '';
+      const sonda = m.tipoSonda ? `, sonda do tipo ${removerIcones(m.tipoSonda)}` : '';
+      eventosRegistros.push(
+        `- Manutenção de sonda vesical de demora realizada às ${m.horario}${unidade}${sonda}${checklist ? `; ${checklist}` : ''}.`
+      );
     });
+
     // Gasometria
-    const gasesHoje = filtrarHoje(p.enfermagem?.historicoGasometria);
-    gasesHoje.forEach(gas => {
-      eventosRegistros.push(`- Gasometria ${gas.horario} — ${gas.tipoGasometria}`);
+    filtrarHoje(p.enfermagem?.historicoGasometria).forEach(gas => {
+      const tipo = gas.tipoGasometria ? ` ${removerIcones(gas.tipoGasometria).toLowerCase()}` : '';
+      eventosRegistros.push(`- Coleta de gasometria${tipo} realizada às ${gas.horario}.`);
     });
+
     // Hemotransfusão
-    const hemosHoje = filtrarHoje(p.enfermagem?.historicoHemotransfusao);
-    hemosHoje.forEach(hemo => {
-      eventosRegistros.push(`- Hemotransfusão ${hemo.horarioInicio} — ${hemo.hemocomponente}${hemo.reacao ? ` — Reação: ${hemo.reacao}` : ''}${hemo.suspendeu ? ' ⚠️ Suspensa' : ''}`);
+    filtrarHoje(p.enfermagem?.historicoHemotransfusao).forEach(hemo => {
+      const inicio = hemo.horarioInicio ? `iniciada às ${hemo.horarioInicio}` : 'realizada';
+      const fim = hemo.horarioTermino ? ` e concluída às ${hemo.horarioTermino}` : '';
+      const reacao = hemo.reacao
+        ? `reação transfusional registrada (${removerIcones(hemo.reacao)})`
+        : 'sem reação transfusional';
+      const suspensa = hemo.suspendeu ? '; transfusão suspensa' : '';
+      const conduta = hemo.conduta ? `; conduta adotada: ${removerIcones(hemo.conduta)}` : '';
+      eventosRegistros.push(
+        `- Hemotransfusão de ${removerIcones(hemo.hemocomponente)} ${inicio}${fim}, ${reacao}${suspensa}${conduta}.`
+      );
     });
+
     // ECG
-    const ecgsHoje = filtrarHoje(p.enfermagem?.historicoECG);
-    ecgsHoje.forEach(ecg => {
-      eventosRegistros.push(`- ECG ${ecg.horario}${ecg.posicionamentoV3R ? ' (com V3R/V4R)' : ''}`);
+    filtrarHoje(p.enfermagem?.historicoECG).forEach(ecg => {
+      eventosRegistros.push(
+        `- Realização de eletrocardiograma às ${ecg.horario}${ecg.posicionamentoV3R ? ', com posicionamento adicional de V3R e V4R' : ''}.`
+      );
     });
+
     // Fleet Enema
-    const fleetsHoje = filtrarHoje(p.enfermagem?.historicoFleetEnema);
-    fleetsHoje.forEach(fleet => {
-      eventosRegistros.push(`- Fleet Enema ${fleet.horario}`);
+    filtrarHoje(p.enfermagem?.historicoFleetEnema).forEach(fleet => {
+      eventosRegistros.push(`- Administração de Fleet Enema às ${fleet.horario}.`);
     });
+
     // NPT
-    const nptsHoje = filtrarHoje(p.enfermagem?.historicoNPT);
-    nptsHoje.forEach(npt => {
-      eventosRegistros.push(`- NPT ${npt.horario}${npt.acessoCentralExclusivo ? ' (Acesso Central / Via Exclusiva ✅)' : ''}`);
+    filtrarHoje(p.enfermagem?.historicoNPT).forEach(npt => {
+      eventosRegistros.push(
+        `- Infusão de nutrição parenteral total às ${npt.horario}${npt.acessoCentralExclusivo ? ', por acesso central exclusivo' : ''}.`
+      );
     });
+
     // Aspiração Traqueal
-    const aspsHoje = filtrarHoje(p.enfermagem?.historicoAspiracao);
-    aspsHoje.forEach(asp => {
-      eventosRegistros.push(`- Aspiração Traqueal ${asp.horario} — ${asp.quantidade} / ${asp.caracteristica}${asp.viaAerea ? ` (${asp.viaAerea})` : ''}${asp.oxigenacaoPre ? ` — SatO₂ pré: ${asp.oxigenacaoPre}` : ''}`);
+    filtrarHoje(p.enfermagem?.historicoAspiracao).forEach(asp => {
+      const quantidade = removerIcones(asp.quantidade);
+      const caracteristica = removerIcones(asp.caracteristica);
+      const via = asp.viaAerea ? `, por ${removerIcones(asp.viaAerea)}` : '';
+      const spo2 = asp.oxigenacaoPre ? `, com saturação de ${removerIcones(asp.oxigenacaoPre)} antes do procedimento` : '';
+      eventosRegistros.push(
+        `- Aspiração traqueal realizada às ${asp.horario}: secreção em quantidade ${quantidade}, de aspecto ${caracteristica}${via}${spo2}.`
+      );
     });
-    // Inserção CVC (historicoCVC)
-    const cvcsHoje = filtrarHoje(p.enfermagem?.historicoCVC);
-    cvcsHoje.forEach(cvc => {
-      eventosRegistros.push(`- Inserção CVC ${cvc.horario} — ${cvc.tipoCateter} em ${cvc.localInserção}${cvc.barreiras ? ` (Checklist: ${cvc.barreiras.cumpridas}/${cvc.barreiras.total})` : ''}`);
+
+    // Inserção de CVC / PICC / Shiley (historicoCVC)
+    filtrarHoje(p.enfermagem?.historicoCVC).forEach(cvc => {
+      const checklist = textoChecklist(
+        { total: cvc.barreiras?.total, cumpridos: cvc.barreiras?.cumpridas },
+        'checklist de barreiras de precaução'
+      );
+      eventosRegistros.push(
+        `- Inserção de ${removerIcones(cvc.tipoCateter)} em ${removerIcones(cvc.localInserção)} às ${cvc.horario}${checklist ? `; ${checklist}` : ''}.`
+      );
     });
-    // Manutenção CVC (historicoManutencaoCVC)
-    const manutCVCsHoje = filtrarHoje(p.enfermagem?.historicoManutencaoCVC);
-    manutCVCsHoje.forEach(mcvc => {
-      eventosRegistros.push(`- Manutenção CVC ${mcvc.horario}${mcvc.trocaCurativo ? ' — Troca de curativo' : ''}`);
+
+    // Manutenção de CVC
+    filtrarHoje(p.enfermagem?.historicoManutencaoCVC).forEach(mcvc => {
+      eventosRegistros.push(
+        `- Manutenção de cateter venoso central realizada às ${mcvc.horario}${mcvc.trocaCurativo ? ', com troca de curativo' : ''}.`
+      );
     });
-    // Manutenção Shiley (historicoManutencaoShiley)
-    const manutShileysHoje = filtrarHoje(p.enfermagem?.historicoManutencaoShiley);
-    manutShileysHoje.forEach(mshiley => {
-      eventosRegistros.push(`- Manutenção Shiley ${mshiley.horario}${mshiley.trocaCurativo ? ' — Troca de curativo' : ''}`);
+
+    // Manutenção de Shiley
+    filtrarHoje(p.enfermagem?.historicoManutencaoShiley).forEach(mshiley => {
+      eventosRegistros.push(
+        `- Manutenção de cateter de Shiley realizada às ${mshiley.horario}${mshiley.trocaCurativo ? ', com troca de curativo' : ''}.`
+      );
     });
-    // Inserção SVD (historicoSVD)
-    const svdsInsercaoHoje = filtrarHoje(p.enfermagem?.historicoSVD || []);
-    svdsInsercaoHoje.forEach(svd => {
-      eventosRegistros.push(`- Inserção SVD ${svd.horario} — ${svd.genero || ''} (${svd.indicacao || 'N/I'}) — ${svd.itens?.resumo || ''}`);
+
+    // Passagem de SVD (historicoSVD)
+    filtrarHoje(p.enfermagem?.historicoSVD || []).forEach(svd => {
+      const checklist = textoChecklist(svd.itens, 'checklist de técnica asséptica');
+      const genero = svd.genero ? `, em paciente do sexo ${removerIcones(svd.genero).toLowerCase()}` : '';
+      const indicacao = svd.indicacao ? `, com indicação de ${removerIcones(svd.indicacao)}` : '';
+      eventosRegistros.push(
+        `- Passagem de sonda vesical de demora às ${svd.horario}${genero}${indicacao}${checklist ? `; ${checklist}` : ''}.`
+      );
     });
-    // Retirada de dispositivos (checklist de dispositivos)
+
+    // Retirada de dispositivos
     if (p.enfermagem?.cvcRetiradaData === hojeISO) {
-      eventosRegistros.push(`- Retirado CVC de ${p.enfermagem.cvcLocal || 'local não especificado'}`);
+      eventosRegistros.push(
+        `- Retirada de cateter venoso central de ${removerIcones(p.enfermagem.cvcLocal) || 'local não especificado'}.`
+      );
     }
     if (p.enfermagem?.shileyRetiradaData === hojeISO) {
-      eventosRegistros.push(`- Retirado Shiley de ${p.enfermagem.shileyLocal || 'local não especificado'}`);
+      eventosRegistros.push(
+        `- Retirada de cateter de Shiley de ${removerIcones(p.enfermagem.shileyLocal) || 'local não especificado'}.`
+      );
     }
     if (p.enfermagem?.svdRetiradaData === hojeISO) {
-      eventosRegistros.push(`- Retirado SVD`);
+      eventosRegistros.push('- Retirada de sonda vesical de demora.');
     }
-    // Curativo (dentro de lesoes[].historicoCurativos)
+
+    // Curativos realizados em lesões cadastradas
     const lesoes = p.enfermagem?.lesoes || [];
     lesoes.forEach(lesao => {
-      const curativosHoje = filtrarHoje(lesao.historicoCurativos);
-      curativosHoje.forEach(cur => {
-        eventosRegistros.push(`- Curativo ${cur.horario} — ${lesao.localizacao || 'N/A'}: ${cur.tipo}${cur.obs ? ` (${cur.obs})` : ''}`);
+      filtrarHoje(lesao.historicoCurativos).forEach(cur => {
+        const local = removerIcones(lesao.localizacao) || 'local não especificado';
+        const obs = cur.obs ? `, com a observação: ${removerIcones(cur.obs)}` : '';
+        eventosRegistros.push(
+          `- Curativo realizado às ${cur.horario} em ${local}, do tipo ${removerIcones(cur.tipo)}${obs}.`
+        );
       });
     });
+
     // Curativos avulsos
-    const curativosAvulsosHoje = filtrarHoje(p.enfermagem?.historicoCurativos);
-    curativosAvulsosHoje.forEach(cur => {
-      eventosRegistros.push(`- Curativo ${cur.horario} — ${cur.local}: ${cur.tipoCurativo}${cur.observacao ? ` (${cur.observacao})` : ''}`);
+    filtrarHoje(p.enfermagem?.historicoCurativos).forEach(cur => {
+      const obs = cur.observacao ? `, com a observação: ${removerIcones(cur.observacao)}` : '';
+      eventosRegistros.push(
+        `- Curativo realizado às ${cur.horario} em ${removerIcones(cur.local) || 'local não especificado'}, do tipo ${removerIcones(cur.tipoCurativo)}${obs}.`
+      );
     });
+
     // Acesso Periférico
     if (p.enfermagem?.avpData === hojeISO && p.enfermagem?.avpHorario) {
-      eventosRegistros.push(`- Acesso Periférico ${p.enfermagem.avpHorario} — ${p.enfermagem.avpLocal} (${p.enfermagem.avpCalibre || 'N/A'})`);
+      const calibre = p.enfermagem.avpCalibre ? `, calibre ${removerIcones(p.enfermagem.avpCalibre)}` : '';
+      eventosRegistros.push(
+        `- Punção de acesso venoso periférico às ${p.enfermagem.avpHorario}, em ${removerIcones(p.enfermagem.avpLocal)}${calibre}.`
+      );
     }
-    // Traqueostomia (TQT)
-    const tqtsHoje = filtrarHoje(p.enfermagem?.historicoTQT);
-    tqtsHoje.forEach(tqt => {
-      eventosRegistros.push(`- Traqueostomia (TQT) ${tqt.horario} — cânula ${tqt.tipoCannula || 'N/I'} nº${tqt.numeroCannula || 'N/I'}${tqt.fenestrada ? ', fenestrada' : ''}${tqt.balonete ? ', com balonete' : ''}${tqt.spo2Min ? `, SpO₂ mín ${tqt.spo2Min}%` : ''}${tqt.cirurgiao ? `, cirurgião: ${tqt.cirurgiao}` : ''}${tqt.auxiliar ? `, auxiliar: ${tqt.auxiliar}` : ''}${tqt.intercorrencias?.length ? `, intercorrências: ${tqt.intercorrencias.join(', ')}` : ''}${tqt.observacao ? `, obs: ${tqt.observacao}` : ''}`);
+
+    // Traqueostomia
+    filtrarHoje(p.enfermagem?.historicoTQT).forEach(tqt => {
+      let frase = `- Realização de traqueostomia às ${tqt.horario}, com cânula ${removerIcones(tqt.tipoCannula) || 'não informada'}`;
+      if (tqt.numeroCannula) frase += ` número ${tqt.numeroCannula}`;
+      if (tqt.fenestrada) frase += ', fenestrada';
+      if (tqt.balonete) frase += ', com balonete';
+      if (tqt.spo2Min) frase += `, saturação mínima de ${tqt.spo2Min}%`;
+      if (tqt.cirurgiao) frase += `; cirurgião responsável: ${removerIcones(tqt.cirurgiao)}`;
+      if (tqt.auxiliar) frase += `; auxiliar: ${removerIcones(tqt.auxiliar)}`;
+      if (tqt.intercorrencias?.length) {
+        frase += `; intercorrências: ${tqt.intercorrencias.map(removerIcones).join(', ')}`;
+      }
+      if (tqt.observacao) frase += `; observação: ${removerIcones(tqt.observacao)}`;
+      eventosRegistros.push(frase + '.');
     });
-    // Saída para Procedimento
-    const saidasHoje = filtrarHoje(p.enfermagem?.historicoSaidaProcedimento);
-    saidasHoje.forEach(s => {
-      eventosRegistros.push(`- Saída para procedimento: ${s.procedimento} — saída ${s.horarioSaida}${s.horarioChegada ? `, chegada ${s.horarioChegada}` : ''}${s.equipe ? `, transporte: ${s.equipe}` : ''}${s.observacao ? `, obs: ${s.observacao}` : ''}`);
+
+    // Saída para procedimento
+    filtrarHoje(p.enfermagem?.historicoSaidaProcedimento).forEach(s => {
+      let frase = `- Saída para procedimento de ${removerIcones(s.procedimento)} às ${s.horarioSaida}`;
+      if (s.horarioChegada) frase += `, com retorno às ${s.horarioChegada}`;
+      if (s.equipe) frase += `; transporte sob responsabilidade de ${removerIcones(s.equipe)}`;
+      if (s.observacao) frase += `; observação: ${removerIcones(s.observacao)}`;
+      eventosRegistros.push(frase + '.');
     });
+
     const eventosTexto = eventosRegistros.length > 0
       ? eventosRegistros.join('\n')
       : 'Nenhum registro adicional no período.';
@@ -4732,6 +5033,19 @@ REGRAS CRÍTICAS ESTRITAS:
 19. NUNCA repita sinal de pontuação. Se um valor já termina em ponto, não acrescente outro. Cada frase tem UM único ponto final.
 20. Nos campos "RESPIRATÓRIO", "Abdome" e "Pele e mucosas", copie o texto dos DADOS FORNECIDOS LITERALMENTE, sem alterar palavras, ordem, pontuação ou caixa. Esta regra prevalece sobre a regra 3 para estes três campos.
 21. Se o suporte de O₂ for ventilação mecânica, ventilação não invasiva ou traqueostomia, NÃO mencione esforço respiratório.
+REGISTROS DE ENFERMAGEM — REGRAS DE REDAÇÃO:
+22. Escreva cada registro como frase completa, formal e impessoal, iniciando pelo procedimento e pelo horário. Exemplo: "Manutenção de sonda vesical de demora realizada às 14:00, com checklist de 9 de 9 itens cumpridos."
+23. NUNCA use ícones, emojis ou símbolos de marcação (✅, ❌, ⚠️, ✔, ✖, ✔️, ❗). NUNCA use "+" ou "-" como marcador de lista.
+24. NUNCA use linguagem coloquial nem abreviações informais. Prefira "realizou-se", "foi realizada", "procedeu-se a".
+25. NUNCA invente registro, horário, profissional ou resultado que não conste nos dados fornecidos.
+26. Se não houver registros no período, escreva apenas "Nenhum registro adicional no período."
+RESPIRATÓRIO, GASTRO E CARDIOVASCULAR — REGRAS FINAIS:
+27. Respiratório: NUNCA escreva valores de FR nem de SpO₂. Use apenas a classificação recebida: taquipneico / bradipneico / eupneico e boa saturação periférica, SpO₂ rasa ou SpO₂ baixa.
+28. Gastro: use a frase exata recebida ("Dieta mista (oral e enteral)", "Dieta oral", "Dieta enteral", "Dieta parenteral" ou "Dieta zero"). NUNCA escreva "Dieta via" antes do tipo.
+29. Última evacuação: transcreva exatamente ("hoje", "há 1 dia", "há 7 dias", "sem registro nesta internação"). NUNCA recalcule nem invente.
+30. Cardiovascular: os status de FC e PA entram na MESMA frase, separados por vírgula e ligados por "e". NUNCA use ponto entre eles.
+31. Metabólico: use EXATAMENTE a frase recebida no campo "Glicemia" ("Manteve-se euglicêmico.", "Manteve-se hipoglicêmico.", "Apresentou um episódio de hiperglicemia.", "Apresentando disglicemia."). NUNCA informe valores de HGT em mg/dL. NUNCA crie a linha se o campo indicar ausência de registro.
+
 FORMATO OBRIGATÓRIO (gere exatamente esta estrutura, preenchendo com os dados fornecidos):
 
 EVOLUÇÃO DE ENFERMAGEM
@@ -4749,9 +5063,10 @@ MORSE: [Use o valor do campo MORSE] pontos (Risco de Queda: [risco])
 
 AVALIAÇÃO POR SISTEMAS
 Neurológico: Sem sedação contínua, com Glasgow [valor]. [nível de consciência], pupilas [valor].
-Cardiovascular: [status hemodinâmico] (em uso de DVA ou sem uso de DVA). [status FC conforme regra 8]. [status PA conforme regra 8]. Pulsos periféricos [valor em minúsculo], tempo de enchimento capilar [valor].
+Cardiovascular: [status hemodinâmico] (em uso de DVA ou sem uso de DVA), [status FC conforme regra 8] e [status PA conforme regra 8]. Pulsos periféricos [valor em minúsculo], tempo de enchimento capilar [valor].
 Respiratório: copie LITERALMENTE o campo "RESPIRATÓRIO" dos DADOS FORNECIDOS.
-Gastro: Dieta via [via]. [se SNE: sonda nasoenteral (SNE) a X cm em uso]. Última evacuação: [valor].
+Gastro: copie LITERALMENTE o campo "GASTRO" dos DADOS FORNECIDOS.
+Metabólico: copie LITERALMENTE o conteúdo do campo "Glicemia" dos DADOS FORNECIDOS. Se o conteúdo for "sem registro de HGT no período.", OMITA esta linha inteira.
 Genitourinário: [SVD em uso ou não], com [status diurese] de aspecto [valor].
 Abdome: copie LITERALMENTE o campo "Abdome" dos DADOS FORNECIDOS.
 Pele e mucosas: copie LITERALMENTE o campo "Pele e mucosas" dos DADOS FORNECIDOS.
@@ -4760,7 +5075,7 @@ DISPOSITIVOS ADICIONAIS:
 [Lista de dispositivos]
 
 REGISTROS DE ENFERMAGEM:
-[Eventos do período]
+[Transcreva cada item do campo "Registros de enfermagem" como frase formal e impessoal, uma por linha, mantendo horários e dados técnicos, sem qualquer ícone ou símbolo.]
 
 INTERCORRÊNCIAS:
 [Texto do campo intercorrências]
@@ -4797,8 +5112,9 @@ DADOS FORNECIDOS (use estes valores literais):
 - SVD: ${p.enfermagem?.svdData && !p.enfermagem?.svdRetiradaData ? "Em uso" : "Não em uso"}
 - Via dieta: ${viaDieta}
 - SNE: ${p.enfermagem?.sneData ? `Sim, a ${p.enfermagem.sneCm || "NT"}cm` : "Não"}
-- Última evacuação: ${evacDaysStr}
+- Última evacuação: ${evacTexto}
 - TGI intercorrências: ${tgiIntercorrencias || "Nenhuma"}
+- Glicemia: ${glicemiaFrase || "sem registro de HGT no período."}
 - Secreção: ${p.physio?.secrecao ? `${p.physio?.secrecaoAspecto || "N/A"}, ${p.physio?.secrecaoColoracao || "N/A"}${p.physio?.secrecaoQuantidade ? `, ${p.physio.secrecaoQuantidade}` : ""}` : "Sem secreção"}
 - História clínica: ${p.admissionData?.historia || p.admissoes?.historia || "Sem registro prévio"}
 - Intercorrências (texto literal): ${intercorrencias}
@@ -8170,7 +8486,7 @@ const userRole = userProfile?.role || userProfile?.perfil;
                 <button onClick={() => setModalCarrinhoAberto(false)} className="px-4 py-4 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl transition-colors">Cancelar</button>
                 <button disabled={!formCarrinho.horario || salvandoCarrinho} onClick={salvarCarrinhoEMG} className="flex-1 py-4 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 disabled:bg-slate-300 disabled:from-slate-300 disabled:to-slate-300 text-white font-black rounded-xl shadow-lg transition-all flex justify-center items-center gap-2 uppercase tracking-wider">
                   {salvandoCarrinho ? (
-                    <><span className="animate-spin">⏳</span> Salvando...</>
+                    <><Loader2 size={18} className="animate-spin" /> Salvando...</>
                   ) : (
                     <><Save size={18} /> Salvar Verificação</>
                   )}
@@ -8227,7 +8543,17 @@ const userRole = userProfile?.role || userProfile?.perfil;
 
               <div className="flex gap-3 pt-4 border-t border-slate-200 shrink-0">
                 <button onClick={() => setModalGeladeiraAberto(false)} className="px-4 py-4 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl transition-colors">Cancelar</button>
-                <button disabled={!modalGeladeira.horario || !modalGeladeira.temperatura} onClick={salvarGeladeira} className="flex-1 py-4 bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white font-black rounded-xl shadow-lg transition-all flex justify-center items-center gap-2 uppercase tracking-wider"><CheckCircle2 size={18} /> Salvar</button>
+                <button
+                  disabled={!modalGeladeira.horario || modalGeladeira.temperatura === '' || modalGeladeira.temperatura === null || modalGeladeira.temperatura === undefined || salvandoGeladeira}
+                  onClick={salvarGeladeira}
+                  className="flex-1 py-4 bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 disabled:hover:bg-slate-300 text-white font-black rounded-xl shadow-lg transition-all flex justify-center items-center gap-2 uppercase tracking-wider"
+                >
+                  {salvandoGeladeira ? (
+                    <><Loader2 size={18} className="animate-spin" /> Salvando...</>
+                  ) : (
+                    <><CheckCircle2 size={18} /> Salvar</>
+                  )}
+                </button>
               </div>
             </div>
           </div>
