@@ -4160,6 +4160,94 @@ ${conduta}
       return isNaN(n) ? 0 : n;
     };
     const isFem = p.sexo === 'F';
+    // ══════════════════════════════════════════════════════════════
+    // NORMALIZAÇÃO DE TEXTO + FONTE ÚNICA DO SUPORTE DE O₂
+    // ══════════════════════════════════════════════════════════════
+    const enfEnf = p.enfermagem || {};
+
+    const SIGLAS = ['VM','VNI','SVD','SNE','CVC','PICC','TOT','TQT','RASS','DVA','AVP','NPT',
+      'ECG','RCP','FAV','LOTE','LOTEP','IOT','FR','FC','PA','PAM','PAS','PAD','HGT','SF','BH',
+      'UTI','PEEP','SpO₂','SpO2','FiO₂'];
+
+    const ehSigla = (t) => {
+      const limpo = String(t || '').replace(/[^A-Za-zÀ-ÿ0-9₂]/g, '');
+      return !!limpo && SIGLAS.some(s => s.toUpperCase() === limpo.toUpperCase());
+    };
+
+    // minúscula na 1ª letra, preservando siglas (para valores de select)
+    const minus = (valor) => {
+      const s = String(valor ?? '').trim();
+      if (!s) return '';
+      if (ehSigla(s.split(/\s+/)[0])) return s;
+      return s.charAt(0).toLowerCase() + s.slice(1);
+    };
+
+    // CAIXA ALTA → caixa de frase, preservando siglas
+    const semCaixaAlta = (valor) => {
+      const s = String(valor ?? '').trim();
+      if (!s) return '';
+      if (/[a-záéíóúâêôãõç]/.test(s)) return s;
+      const tokens = s.split(/\s+/).map(t => (ehSigla(t) ? t : t.toLowerCase()));
+      const out = tokens.join(' ');
+      return out.charAt(0).toUpperCase() + out.slice(1);
+    };
+
+    const normalizarMeio = (valor) => minus(semCaixaAlta(valor));
+
+    // remove pontuação final (fonte do ponto duplo)
+    const limparFim = (valor) => String(valor ?? '').trim().replace(/[\s.;,:\-–—]+$/g, '');
+
+    // achados multilinha do Abdome → uma frase com "; "
+    const juntarAchados = (valor) => {
+      const bruto = String(valor ?? '').trim();
+      if (!bruto) return '';
+      return bruto
+        .split(/\r?\n|;/)
+        .map(t => limparFim(t).trim())
+        .filter(Boolean)
+        .map(minus)
+        .join('; ');
+    };
+
+    const normaliza = (s) => String(s ?? '').toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ').trim();
+
+    const classeSuporte = (valor) => {
+      const t = normaliza(valor);
+      if (!t) return '';
+      if (/vni|nao invasiva/.test(t)) return 'vni';
+      if (/(^|\b)vm(\b|$)|ventilacao mecanica|\btot\b|intubad/.test(t)) return 'vm';
+      if (/tqt|traqueo/.test(t)) return 'tqt';
+      if (/ar ambiente|ambiente/.test(t)) return 'ar';
+      if (/venturi/.test(t)) return 'venturi';
+      if (/reinalante/.test(t)) return 'reinalante';
+      if (/cateter|^cn(\b|$)/.test(t)) return 'cn';
+      return t;
+    };
+
+    const SUPORTE_O2_FRASE = {
+      ar: 'ar ambiente',
+      cn: 'cateter nasal',
+      venturi: 'máscara de Venturi',
+      reinalante: 'máscara não reinalante',
+      vm: 'ventilação mecânica',
+      vni: 'ventilação não invasiva (VNI)',
+      tqt: 'macronebulização por traqueostomia',
+    };
+
+    // FONTE ÚNICA: enfermagem (diária) tem precedência; médico como reserva.
+    const suporteEnf = String(enfEnf.suporteO2 || '').trim();
+    const suporteMed = String(p.physio?.suporte || '').trim();
+    if (suporteEnf && suporteMed &&
+        classeSuporte(suporteEnf) !== classeSuporte(suporteMed)) {
+      console.warn('[EVOLUCAO-ENF] Suporte de O₂ divergente (enfermagem × médico)', {
+        enfermagem: suporteEnf, medical: suporteMed, paciente: p.nome, leito: p.leito,
+      });
+    }
+    const suporteFonte = suporteEnf || suporteMed || 'Ar Ambiente';
+    const suporteO2Frase = SUPORTE_O2_FRASE[classeSuporte(suporteFonte)] || minus(suporteFonte);
+    const ehSuporteVentilatorio = ['vm', 'vni', 'tqt'].includes(classeSuporte(suporteFonte));
     // 1. NEUROLÓGICO
     const sedacaoText = p.neuro?.sedacao ? "em sedação contínua" : "sem sedação contínua";
     const glasgowAO = p.neuro?.glasgowAO ? parseInt(p.neuro.glasgowAO) : 0;
@@ -4285,15 +4373,34 @@ ${conduta}
       if (epHipotermia > 0) parts.push(epHipotermia === 1 ? "1 episódio de hipotermia" : "hipotérmico");
       tempStatus = parts.join(" e ");
     }
-    // 3. RESPIRATÓRIO
-    let suporteVM = p.physio?.suporte || "Ar Ambiente";
-    if (suporteVM.toLowerCase() === "ar ambiente") suporteVM = "em ar ambiente";
-    else if (suporteVM === "VM") suporteVM = "em VM por TOT";
-    else suporteVM = `em uso de ${suporteVM}`;
-    const secrecao = p.physio?.secrecao 
-      ? `presença de secreção (${p.physio?.secrecaoAspecto || "N/A"}, ${p.physio?.secrecaoColoracao || "N/A"})` 
+    // 3. RESPIRATÓRIO — frase única, determinística, sem duplicidade
+    const secrecaoTexto = p.physio?.secrecao
+      ? `presença de secreção (${p.physio?.secrecaoAspecto || "N/A"}, ${p.physio?.secrecaoColoracao || "N/A"}${p.physio?.secrecaoQuantidade ? `, ${p.physio.secrecaoQuantidade}` : ""})`
       : "sem evidência de secreções em via aérea";
-    const respFrase = `${suporteVM}, ${spo2Status}, ${secrecao}`;
+
+    const frTexto = frMin > 0 ? (frMin === frMax ? `${frMin}` : `${frMin}-${frMax}`) : "n/r";
+
+    const ESFORCO_FRASE = {
+      leve: "com esforço ventilatório leve",
+      moderado: "com esforço ventilatório moderado",
+      severo: "com esforço ventilatório severo",
+      sem_esforco: "sem esforço ventilatório",
+    };
+    const esforcoEnfNorm = normaliza(enfEnf.esforcoRespiratorio || "").replace(/\s+/g, "_");
+    // Em VM / VNI / TQT o esforço não é avaliável → omite
+    const esforcoFrase = (ehSuporteVentilatorio || !esforcoEnfNorm)
+      ? ""
+      : (ESFORCO_FRASE[esforcoEnfNorm] || `com esforço ventilatório ${minus(enfEnf.esforcoRespiratorio)}`);
+
+    const spo2ComValor = spo2Min < 100 ? `${spo2Status} (SpO₂ mínima de ${spo2Min}%)` : spo2Status;
+
+    const respFrase = [
+      `Em ${suporteO2Frase}`,
+      esforcoFrase,
+      `FR de ${frTexto} ipm`,
+      spo2ComValor,
+      secrecaoTexto,
+    ].filter(Boolean).join(', ') + '.';
     // 4. CARDIOVASCULAR
     const usaDVA = p.cardio?.dva === true;
     let hemodinamicaStatus = "Compensado hemodinamicamente";
@@ -4359,7 +4466,14 @@ ${conduta}
       }
     }
     const svdTexto = p.enfermagem?.svd ? "Sonda Vesical de Demora (SVD) em uso" : "Sem SVD em uso";
-    const diureseAspecto = p.enfermagem?.diureseCaracteristica || "não especificado";
+    const ASPECTO_DIURESE = {
+      clara: 'claro', turva: 'turvo', concentrada: 'concentrado',
+      hematurica: 'hematúrico', sanguinolenta: 'sanguinolento',
+    };
+    const aspectoBruto = p.enfermagem?.diureseCaracteristica || '';
+    const diureseAspecto = aspectoBruto
+      ? (ASPECTO_DIURESE[normaliza(aspectoBruto)] || minus(aspectoBruto))
+      : 'não especificado';
     const geniFrase = diureseStatus === "débito urinário não calculado"
       ? `${svdTexto}, débito urinário não calculado${diureseAspecto !== "não especificado" ? `, aspecto ${diureseAspecto.toLowerCase()}` : ""}`
       : diureseStatus === "anúria"
@@ -4367,11 +4481,15 @@ ${conduta}
         : `${svdTexto}, com ${diureseStatus} de aspecto ${diureseAspecto.toLowerCase()}`;
     // 7. TEGUMENTAR
     const lesoesArray = p.enfermagem?.lesoes || [];
-    const tegumentarFrase = lesoesArray.length > 0 
-      ? lesoesArray.map(l => 
-          `${l.origem === 'incidencia' ? 'Lesão adquirida na UTI' : 'Lesão prévia'}: ${l.localizacao}${l.curativo ? ` — Curativo: ${l.curativo}` : ''}`
-        ).join('. ')
-      : "Pele íntegra";
+    const tegumentarFrase = lesoesArray.length > 0
+      ? lesoesArray.map(l => {
+          const origem = l.origem === 'incidencia' ? 'Lesão adquirida na UTI' : 'Lesão prévia';
+          const local = minus(limparFim(l.localizacao || 'local não especificado'));
+          const curativo = limparFim(l.curativo || '');
+          const frase = `${origem}: ${local}${curativo ? ` — curativo: ${minus(curativo)}` : ''}`;
+          return frase.charAt(0).toUpperCase() + frase.slice(1);
+        }).join('. ')
+      : 'Pele íntegra';
     // 8. DISPOSITIVOS E INTERCORRÊNCIAS
     const hoje = new Date();
     const hojeISO = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${String(hoje.getDate()).padStart(2, '0')}`;
@@ -4521,23 +4639,27 @@ ${conduta}
     const condutas = (overrides.condutas ?? p.enfermagem?.condutas) || "Cuidados de rotina de enfermagem mantidos.";
     // Dados do modal de evolução de enfermagem (avaliação física)
     const enf = p.enfermagem || {};
-    const pulsos = enf.pulsos || "não especificado";
-    const enchimentoCapilar = enf.enchimentoCapilar || "não especificado";
-    const suporteO2 = enf.suporteO2 || "Ar Ambiente";
-    const esforcoResp = enf.esforcoRespiratorio || "não especificado";
-    const coloracaoPele = enf.coloracaoPele || "Normocorado";
-    const cianose = enf.cianose || "Acianótico";
-    const ictericia = enf.ictericia || "Anictérico";
-    const diurese = enf.diurese || "não avaliada";
-    const diureseCaract = enf.diureseCaracteristica || "";
-    const abdome = enf.abdome || "Flácido, indolor à palpação, ruídos hidroaéreos presentes";
-    const acessoVenosoStatus = enf.acessoVenosoStatus || "não avaliado";
+    const pulsos = minus(enf.pulsos || "não especificado");
+    const enchimentoCapilar = String(enf.enchimentoCapilar || "não especificado").trim();
+    const suporteO2 = suporteO2Frase;
+    const esforcoResp = minus(enf.esforcoRespiratorio || "não especificado");
+    const coloracaoPele = minus(enf.coloracaoPele || "Normocorado");
+    const cianose = minus(enf.cianose || "Acianótico");
+    const ictericia = minus(enf.ictericia || "Anictérico");
+    const diurese = minus(enf.diurese || "não avaliada");
+    const diureseCaract = minus(enf.diureseCaracteristica || "");
+    const abdome = juntarAchados(enf.abdome || "Flácido, indolor à palpação, ruídos hidroaéreos presentes");
+    const acessoVenosoStatus = minus(enf.acessoVenosoStatus || "não avaliado");
     const sinaisFlogisticos = enf.sinaisFlogisticos;
     const cuidadosEnf = (overrides.cuidadosEnfermagem ?? enf.cuidadosEnfermagem) || "";
+
+    // Frases prontas (a IA copia literalmente — regra 20)
+    const abdomeFrase = `Abdome: ${abdome}.`;
+    const peleFrase = `${limparFim(`${coloracaoPele}, ${cianose}, ${ictericia}`)}. ${tegumentarFrase}.`;
     // Dados da admissão médica
     const adm = p.admissionData || p.admissoes || {};
-    const nivelConsciencia = adm.conscienciaBasal || adm.exameNeuro || "não especificado";
-    const pupilas = adm.pupilas || "não especificado";
+    const nivelConsciencia = normalizarMeio(adm.conscienciaBasal || adm.exameNeuro || "não especificado");
+    const pupilas = normalizarMeio(adm.pupilas || "não especificado");
     // Escalas diárias (Braden e Morse) — salvas em escalas_diarias > data > braden/morse
     const escalasHoje = p.enfermagem?.escalas_diarias?.[hojeISO] || {};
     const bradenScore = escalasHoje.braden?.score ?? "não avaliado";
@@ -4559,7 +4681,7 @@ ${conduta}
     return `
 DADOS ESTRUTURADOS:
 - NEURO: ${neuroFrase}.
-- RESPIRATÓRIO: ${respFrase}.
+- RESPIRATÓRIO: ${respFrase}
 - CARDIO: ${cardioFrase}.
 - GASTRO: ${digestorioFrase}.
 - GENI: ${geniFrase}.
@@ -4578,7 +4700,7 @@ AVALIAÇÃO FÍSICA (MODAL DE ENFERMAGEM):
 - Icterícia: ${ictericia}
 - Diurese: ${textoDiurese}
 - Acesso venoso: ${acessoVenosoStatus}${sinaisFlogisticos ? " — ATENÇÃO: sinais flogísticos presentes" : ""}
-- Abdome: ${abdome}
+- Abdome: ${abdomeFrase}
 CUIDADOS DE ENFERMAGEM:
 ${cuidadosEnf || "Instalação em leito, identificação e orientações ao paciente/acompanhante.\\nVerificação de alergias e pulseira de identificação.\\nManter oxigenoterapia para SpO₂ ≥ 92%, titular conforme necessidade.\\nMonitorização contínua (cardioscopia, PA não invasiva a cada 15 min, oximetria).\\nPunção de acesso venoso periférico, se necessário.\\nControle de diurese e balanço hídrico estrito.\\nAdministrar medicamentos prescritos conforme evolução.\\nManter decúbito elevado (30–45°) para otimizar ventilação.\\nMedidas de conforto e posicionamento no leito.\\nOferecer apoio emocional e orientações iniciais ao acompanhante."}
 SSVV DO DIA:
@@ -4605,6 +4727,11 @@ REGRAS CRÍTICAS ESTRITAS:
 14. Respiratório: NÃO repita o valor da SpO₂ após a FR. Mantenha apenas a FR.
 15. O título "Genitourinário" deve ser escrito por extenso, não abreviado como "Geni".
 16. Secreção: inclua a quantidade da secreção quando disponível (ex: "Presença de secreção (Fluída, Transparente)" → se houver quantidade, escreva "Presença de secreção (Fluída, Transparente, [quantidade])").
+17. NUNCA escreva em CAIXA ALTA. Todo valor recebido em caixa alta deve ser convertido para caixa de frase, preservando siglas: VM, VNI, SVD, SNE, CVC, PICC, TOT, TQT, RASS, DVA, AVP, NPT, ECG, RCP, FAV, LOTE, FR, FC, PA, SpO₂.
+18. Valores de campos de seleção (pulsos, esforço respiratório, coloração da pele, cianose, icterícia, diurese, aspecto, acesso venoso) entram em MINÚSCULA quando estão no meio da frase.
+19. NUNCA repita sinal de pontuação. Se um valor já termina em ponto, não acrescente outro. Cada frase tem UM único ponto final.
+20. Nos campos "RESPIRATÓRIO", "Abdome" e "Pele e mucosas", copie o texto dos DADOS FORNECIDOS LITERALMENTE, sem alterar palavras, ordem, pontuação ou caixa. Esta regra prevalece sobre a regra 3 para estes três campos.
+21. Se o suporte de O₂ for ventilação mecânica, ventilação não invasiva ou traqueostomia, NÃO mencione esforço respiratório.
 FORMATO OBRIGATÓRIO (gere exatamente esta estrutura, preenchendo com os dados fornecidos):
 
 EVOLUÇÃO DE ENFERMAGEM
@@ -4623,11 +4750,11 @@ MORSE: [Use o valor do campo MORSE] pontos (Risco de Queda: [risco])
 AVALIAÇÃO POR SISTEMAS
 Neurológico: Sem sedação contínua, com Glasgow [valor]. [nível de consciência], pupilas [valor].
 Cardiovascular: [status hemodinâmico] (em uso de DVA ou sem uso de DVA). [status FC conforme regra 8]. [status PA conforme regra 8]. Pulsos periféricos [valor em minúsculo], tempo de enchimento capilar [valor].
-Respiratório: Em [suporte O₂], com esforço ventilatório [valor] (FR: [valor] ipm). [status SpO₂ conforme regra 8]. [status secreção].
-Gastro: Dieta via [via]. [se SNE: Sonda Nasoenteral (SNE) a Xcm em uso]. Última evacuação: [valor].
+Respiratório: copie LITERALMENTE o campo "RESPIRATÓRIO" dos DADOS FORNECIDOS.
+Gastro: Dieta via [via]. [se SNE: sonda nasoenteral (SNE) a X cm em uso]. Última evacuação: [valor].
 Genitourinário: [SVD em uso ou não], com [status diurese] de aspecto [valor].
-Abdome: [valor do exame do abdome].
-Pele e mucosas: [coloração], [cianose], [icterícia]. [status pele].
+Abdome: copie LITERALMENTE o campo "Abdome" dos DADOS FORNECIDOS.
+Pele e mucosas: copie LITERALMENTE o campo "Pele e mucosas" dos DADOS FORNECIDOS.
 
 DISPOSITIVOS ADICIONAIS:
 [Lista de dispositivos]
@@ -4664,7 +4791,7 @@ DADOS FORNECIDOS (use estes valores literais):
 - Pulsos periféricos: ${pulsos}
 - Enchimento capilar: ${enchimentoCapilar} (${descricaoEC})
 - Coloração da pele: ${coloracaoPele}, ${cianose}, ${ictericia}
-- Pele: ${tegumentarFrase}
+- Pele e mucosas: ${peleFrase}
 - Abdome: ${abdome}
 - Diurese: ${textoDiurese}
 - SVD: ${p.enfermagem?.svdData && !p.enfermagem?.svdRetiradaData ? "Em uso" : "Não em uso"}
