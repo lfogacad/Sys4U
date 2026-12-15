@@ -863,13 +863,24 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
   useEffect(() => {
     if (!db) return;
 
+    // Índice 0-based a partir do id do DOCUMENTO ("bed_3" → 2).
+    // Usa doc.id e não o campo `id` do corpo, que pode divergir.
+    const indiceDoLeito = (idDoc) => {
+      const bruto = String(idDoc ?? '');
+      if (!/^bed_\d+$/.test(bruto)) return null;
+      return parseInt(bruto.replace('bed_', ''), 10) - 1;
+    };
+
     const unsubscribe = onSnapshot(collection(db, "leitos_uti"), (snapshot) => {
       const firestoreBeds = snapshot.docs
-        .map(doc => ({ id: doc.id, ...doc.data() }))
+        .map(d => ({ _docId: d.id, ...d.data() }))
         .sort((a, b) => {
-          const numA = parseInt(a.id.replace('bed_', ''));
-          const numB = parseInt(b.id.replace('bed_', ''));
-          return numA - numB;
+          const ia = indiceDoLeito(a._docId);
+          const ib = indiceDoLeito(b._docId);
+          if (ia === null && ib === null) return 0;
+          if (ia === null) return 1;      // documentos fora do padrão bed_N ao fim
+          if (ib === null) return -1;
+          return ia - ib;
         });
 
       const isEcoDoProprioWrite = snapshot.metadata?.hasPendingWrites === true;
@@ -877,38 +888,83 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
       // 1) Configuração dos leitos (bloqueado / ignorarEstatistica)
       setLeitosConfig(firestoreBeds);
 
-      // 2) Censo (auto-preenchimento das notificações) — agora em tempo real
+      // 2) Censo (auto-preenchimento das notificações)
       setListaCenso(firestoreBeds);
 
-      // 3) Pacientes — trava dupla: por edição local ativa OU por eco pendente
+      // 🪦 Carimbos de alta lidos do documento cru, por índice real do leito.
+      const altaPorIndice = new Map();
+      firestoreBeds.forEach(b => {
+        const i = indiceDoLeito(b._docId);
+        if (i !== null && b.altaEm) altaPorIndice.set(i, b.altaEm);
+      });
+
+      // 📴 false = a tela só recebe o que veio do SERVIDOR.
+      // Com true, o primeiro paint mostra o último estado offline — inclusive
+      // um paciente que já recebeu alta em outra máquina.
+      const ACEITAR_CACHE_LOCAL = false;
+
+      // 3) Pacientes
       setPatients(prev => {
-        // 🛡️ PRIMEIRA CARGA: se o estado local ainda está todo vazio (defaults),
-        // aceita o snapshot mesmo com edição local ou eco pendente. Sem isso,
-        // um localEditRef travado ou um write pendente deixa a tela em "leito vazio".
         const estadoVazio = prev.every(p => !p?.nome);
 
-        if (!estadoVazio) {
-          if (localEditRef.current) return prev;
-          if (isEcoDoProprioWrite) return prev;
+        // 🚫 Cache do IndexedDB: o primeiro snapshot não vem do servidor.
+        if (!ACEITAR_CACHE_LOCAL && snapshot.metadata?.fromCache && !isEcoDoProprioWrite && !estadoVazio) {
+          return prev;
         }
 
         // 🛡️ Snapshot vazio não apaga leitos já carregados
         if (firestoreBeds.length === 0) {
           if (prev.length > 0 && !estadoVazio) {
             console.warn("[SYS4U] Snapshot vazio ignorado — mantendo estado local");
-            return prev;
           }
           return prev;
         }
 
-        const updatedPatients = firestoreBeds.map(bedData => {
-          const index = parseInt(bedData.id.replace('bed_', '')) - 1;
-          const merged = mergePatientData(defaultPatient(index), bedData);
-          return syncLabsFromHistory(merged);
+        // 🔢 Cada leito vai para a POSIÇÃO DO SEU ÍNDICE, não para a posição
+        // no array. Antes era firestoreBeds.map(), então um documento faltando
+        // deslocava todos os leitos seguintes e a comparação com `prev[i]`
+        // passava a cruzar leitos diferentes.
+        const total = Math.max(prev.length, 11, ...firestoreBeds.map(b => {
+          const i = indiceDoLeito(b._docId);
+          return i === null ? 0 : i + 1;
+        }));
+        const updatedPatients = Array.from({ length: total }, (_, i) => defaultPatient(i));
+
+        firestoreBeds.forEach(bedData => {
+          const i = indiceDoLeito(bedData._docId);
+          if (i === null || i < 0) return;          // documento de config, não é leito
+          const { _docId, ...dados } = bedData;
+          const semear = mergePatientData(defaultPatient(i), dados);
+          updatedPatients[i] = {
+            ...syncLabsFromHistory(semear),
+            id: _docId,                              // "bed_3" — mesma fonte do bindPatientToBed
+            altaEm: dados.altaEm || null,            // estabiliza o tipo: null, nunca undefined
+            altaDesfecho: dados.altaDesfecho || null,
+            ultimoPaciente: dados.ultimoPaciente || null,
+          };
         });
 
-        // 🛡️ Se o snapshot não trouxe nenhum paciente com nome, e o estado local
-        // já tem pacientes, preserva o local (evita "leito vazio" por cache frio).
+        // 🪦 Aplica SÓ as altas sobre um estado que não pode ser substituído.
+        // Uma alta é autoritativa: passa por cima da trava de edição, mas
+        // apenas no leito afetado.
+        const aplicarTombstones = (base) => {
+          if (altaPorIndice.size === 0) return base;
+          const copia = [...base];
+          altaPorIndice.forEach((carimbo, i) => {
+            const doServidor = updatedPatients[i];
+            if (!doServidor) return;
+            const vazioNoServidor = !doServidor.nome || String(doServidor.nome).trim() === "";
+            if (vazioNoServidor) copia[i] = doServidor;
+          });
+          return copia;
+        };
+
+        if (!estadoVazio) {
+          if (localEditRef.current) return aplicarTombstones(prev);
+          if (isEcoDoProprioWrite) return aplicarTombstones(prev);
+        }
+
+        // 🛡️ Snapshot sem nenhum paciente, com pacientes locais → preserva o local
         const snapshotTemPaciente = updatedPatients.some(p => p?.nome);
         const localTemPaciente = prev.some(p => p?.nome);
         if (!snapshotTemPaciente && localTemPaciente) {
@@ -916,19 +972,19 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
           return prev;
         }
 
-        // 🛡️ Preserva leitos ocupados localmente que o snapshot ainda não refletiu.
-        const merged = updatedPatients.map((novo, i) => {
+        // 🛡️ Preserva leito ocupado localmente que o snapshot ainda não refletiu —
+        // MAS NUNCA quando o servidor carimbou alta. Era essa linha, sem prazo,
+        // que fazia o paciente "voltar" em qualquer máquina com estado defasado.
+        return updatedPatients.map((novo, i) => {
           const local = prev[i];
           const localOcupado = local?.nome && String(local.nome).trim() !== "";
           const novoVazio = !novo?.nome || String(novo.nome).trim() === "";
-          if (localOcupado && novoVazio && !localEditRef.current) {
-            // Snapshot não tem este leito ainda (write em trânsito) → mantém o local
+          const temTombstone = altaPorIndice.has(i);
+          if (localOcupado && novoVazio && !temTombstone && !localEditRef.current) {
             return local;
           }
           return novo;
         });
-
-        return merged;
       });
     }, (error) => {
       console.error("Erro ao sincronizar leitos_uti:", error);
@@ -1225,7 +1281,17 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     }
 
     const docId = `bed_${numeroFinal}`;
-      
+
+    // 📡 LEITURA ÚNICA DO SERVIDOR: uma fotografia usada pela trava de alta,
+      // pela união do BH, pela nutrição e pelo cofre. Antes eram 3 getDoc no
+      // mesmo documento; a trava de alta seria o quarto.
+      let snapServidor = null;
+      const lerDocServidor = async () => {
+        if (snapServidor) return snapServidor;
+        try { snapServidor = await getDoc(doc(db, "leitos_uti", docId)); }
+        catch (e) { console.warn("[SYS4U] Leitura do servidor falhou no save:", e); }
+        return snapServidor;
+      }; 
       // Grava no Prontuário Físico (Leito Atual) — só os campos DEFINIDOS, com merge.
       // Paciente novo (admissão) pode não ter historico_bh/bh_previous ainda — incluir
       // essas chaves com valor undefined faz o Firestore rejeitar a escrita.
@@ -1252,8 +1318,8 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
       // horas/células gravadas por outra aba/dispositivo.
       if (payloadBH.bh && typeof payloadBH.bh === 'object') {
         try {
-          const snapServidor = await getDoc(doc(db, "leitos_uti", docId));
-          const bhServidor = snapServidor.exists() ? snapServidor.data().bh : null;
+          const snapBH = await lerDocServidor();
+          const bhServidor = snapBH && snapBH.exists() ? snapBH.data().bh : null;
           if (bhServidor && typeof bhServidor === 'object') {
             payloadBH.bh = unirMapasBH(payloadBH.bh, bhServidor);
             if (payloadBH.bh.vitals !== undefined) payloadBH.vitals = payloadBH.bh.vitals;
@@ -1281,8 +1347,8 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
       if (payloadBH.nutri && typeof payloadBH.nutri === 'object') {
         let nutriServidor = null;
         try {
-          const snapNutri = await getDoc(doc(db, "leitos_uti", docId));
-          nutriServidor = snapNutri.exists() ? snapNutri.data().nutri : null;
+          const snapNutri = await lerDocServidor();
+          nutriServidor = snapNutri && snapNutri.exists() ? snapNutri.data().nutri : null;
 
           if (nutriServidor && nutriServidor.admitido === true && payloadBH.nutri.admitido !== true) {
             payloadBH.nutri = { ...payloadBH.nutri, admitido: true };
@@ -1307,8 +1373,8 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
 
       if (payloadBH.admissaoNutricao) {
         try {
-          const snapCofre = await getDoc(doc(db, "leitos_uti", docId));
-          const cofreServidor = snapCofre.exists() ? snapCofre.data().admissaoNutricao : null;
+          const snapCofre = await lerDocServidor();
+          const cofreServidor = snapCofre && snapCofre.exists() ? snapCofre.data().admissaoNutricao : null;
           if (cofreServidor && typeof cofreServidor === 'object' && Object.keys(cofreServidor).length > 0) {
             // Cofre já existe no servidor → preserva (é imutável)
             payloadBH.admissaoNutricao = cofreServidor;
@@ -1324,6 +1390,22 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
       Object.keys(payloadBH).forEach((chave) => {
         if (payloadBH[chave] === undefined) delete payloadBH[chave];
       });
+
+      // 🪦 TRAVA DE RESSURREIÇÃO
+      const snapAlta = await lerDocServidor();
+      if (snapAlta && snapAlta.exists()) {
+        const dadosServidor = snapAlta.data() || {};
+        const altaServidor = dadosServidor.altaEm || null;
+        const altaPayload = payloadBH.altaEm || null;
+        if (altaServidor && altaServidor !== altaPayload) {
+          console.warn("[SAVE-BLOQUEADO] Leito com alta registrada — escrita descartada", {
+            docId, altaServidor, altaPayload,
+            nomeNoPayload: payloadBH.nome, logMsg
+          });
+          if (editCountRef.current === contagemNoInicio) localEditRef.current = false;
+          return;   // o finally libera saveEmVooRef e processa o pendente
+        }
+      }
 
       // Não envia bh.date — o valor do servidor já foi aplicado acima.
       // Sem isto, qualquer corrida entre abas ressuscita a data antiga.
@@ -1739,6 +1821,11 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
         dataInternacao: getManausDateStr(),
         procedencia: patientFromQueue.origem || "Recepção",
         statusInternacao: "Aguardando Admissão Médica",
+        // 🪦 ZERA O TOMBSTONE: sem estas três linhas, o `merge: true` preserva
+        // o carimbo de alta do ocupante anterior e o save() recusa o paciente novo.
+        altaEm: null,
+        altaDesfecho: null,
+        ultimoPaciente: null,
         enfermagem: {
           ...defaultPatient(bedIndex).enfermagem,
           bradenResult: "",
@@ -6343,9 +6430,9 @@ Documento gerado eletronicamente e registrado nos indicadores de performance da 
 
     // 2. Auditoria de Dispositivos
     let dispositivosAtivos = [];
-    if (enf.svd && !enf.svdRetiradaData) dispositivosAtivos.push("Sonda Vesical (SVD)");
-    if (enf.cvcLocal && !enf.cvcRetiradaData) dispositivosAtivos.push("Acesso Central (CVC)");
-    if (enf.shileyLocal && !enf.shileyRetiradaData) dispositivosAtivos.push("Cateter de Shiley");
+    if (enf.svdData && !enf.svdRetiradaData) dispositivosAtivos.push("Sonda Vesical (SVD)");
+    if (enf.cvcData && !enf.cvcRetiradaData) dispositivosAtivos.push("Acesso Central (CVC)");
+    if (enf.shileyData && !enf.shileyRetiradaData) dispositivosAtivos.push("Cateter de Shiley");
 
     // 🔒 Trava ANTES de qualquer diálogo — o botão não pode ser reclicado
     // durante o window.confirm, que é bloqueante e não desabilita o React.
@@ -6444,21 +6531,31 @@ Documento gerado eletronicamente e registrado nos indicadores de performance da 
 
       // Puxa o template vazio
       const empty = defaultPatient(activeTab);
-
-      // 🔥 TRAVA DE SEGURANÇA 1: Garante que a cama vazia não perca sua "placa de identificação"
+      // 🔥 TRAVA DE SEGURANÇA 1: mantém a placa de identificação do leito
       empty.id = pacienteAtual.id;
+      if (empty.leito === undefined) empty.leito = activeTab + 1;
 
-      // 🔥 TRAVA DE SEGURANÇA 2: Atualiza a tela sem quebrar a ordem ou apagar os leitos vizinhos
+      // 🪦 TOMBSTONE: carimbo de que ESTE leito foi esvaziado, por quem e quando.
+      // É o que permite ao save() de outra aba perceber que o leito não é mais
+      // daquele paciente e recusar a escrita.
+      empty.altaEm = agoraTimestamp;
+      empty.altaDesfecho = dischargeDestination;
+      empty.ultimoPaciente = pacienteAtual.nome || '';
+
       setPatients(listaAnterior =>
-        listaAnterior.map(paciente =>
-          paciente.id === pacienteAtual.id ? empty : paciente
-        )
+        listaAnterior.map(p => (p.id === pacienteAtual.id ? empty : p))
       );
+      // 🔑 Espelha no ref NA MESMA BATIDA: qualquer save()/handleBlurSave
+      // disparado pelo painel ainda montado passa a ler o leito vazio.
+      if (patientsRef && patientsRef.current) {
+        patientsRef.current = patientsRef.current.map(p =>
+          p.id === pacienteAtual.id ? empty : p
+        );
+      }
 
-      // 🔥 TRAVA DE SEGURANÇA 3: Descobre o nome certo do documento para não duplicar o "bed_"
-      const docId = pacienteAtual.id.includes('bed_') ? pacienteAtual.id : `bed_${pacienteAtual.id}`;
-
-      // Sobrescreve o documento correto no Firebase com os dados vazios
+      const docId = String(pacienteAtual.id).startsWith('bed_')
+        ? pacienteAtual.id
+        : `bed_${pacienteAtual.id}`;
       await setDoc(doc(db, "leitos_uti", docId), empty);
 
       // =========================================================================
@@ -6538,59 +6635,90 @@ Documento gerado eletronicamente e registrado nos indicadores de performance da 
 
   const recuperarUltimoPaciente = async (bedIndex) => {
     const bedId = `bed_${bedIndex + 1}`;
-
     const confirmar = window.confirm("Deseja realmente desfazer a última alta/óbito deste leito? Os dados retornarão para a tela e os indicadores de saída serão apagados.");
     if (!confirmar) return;
 
     try {
-      // 1. Busca no cofre o último paciente que ocupou ESTE leito específico
       const historicoRef = collection(db, "internacoes_historico");
-      const q = query(
-        historicoRef,
-        where("leitoFinal", "==", bedId),
-        orderBy("dataSaida", "desc"),
-        limit(1)
-      );
-      
-      const querySnapshot = await getDocs(q);
 
-      if (querySnapshot.empty) {
+      // 🔎 Busca tolerante: o leitoFinal pode ter sido gravado como "bed_3"
+      // ou apenas "3", dependendo do formato do id no momento da alta.
+      const candidatos = [`bed_${bedIndex + 1}`, String(bedIndex + 1), Number(bedIndex + 1)];
+      let docHistorico = null;
+
+      for (const leitoChave of candidatos) {
+        try {
+          const q = query(
+            historicoRef,
+            where("leitoFinal", "==", leitoChave),
+            orderBy("dataSaida", "desc"),
+            limit(1)
+          );
+          const snap = await getDocs(q);
+          if (!snap.empty) {
+            if (!docHistorico || String(snap.docs[0].data().dataSaida || '') > String(docHistorico.data().dataSaida || '')) {
+              docHistorico = snap.docs[0];
+            }
+          }
+        } catch (eBusca) {
+          // Um dos tipos pode não ter índice; tenta o próximo.
+          console.warn("[RECUPERAR] Consulta falhou para", leitoChave, eBusca?.message);
+        }
+      }
+
+      if (!docHistorico) {
         alert("Não foi encontrado nenhum registro recente de saída para este leito.");
         return;
       }
 
-      const docHistorico = querySnapshot.docs[0];
       const pacienteRecuperado = docHistorico.data().backupProntuario;
+      if (!pacienteRecuperado) {
+        alert("O registro de saída existe, mas não contém o prontuário de backup.");
+        return;
+      }
 
-      // 2. Restaura o paciente para o leito ativo (com todos os dados exatos do momento da saída)
-      await setDoc(doc(db, "leitos_uti", bedId), pacienteRecuperado);
+      // Limpa o tombstone: este leito volta a aceitar escritas normais.
+      pacienteRecuperado.altaEm = null;
+      pacienteRecuperado.altaDesfecho = null;
+      pacienteRecuperado.ultimoPaciente = null;
+      pacienteRecuperado.id = pacienteRecuperado.id || bedId;
 
-      // 3. Apaga o registro do histórico para não poluir sua taxa de mortalidade e giro de leito
-      await deleteDoc(doc(db, "internacoes_historico", docHistorico.id));
+      // 🔁 Gravação e exclusão no MESMO commit. Antes, o setDoc podia dar certo
+      // e o deleteDoc falhar — o paciente ficava no leito E no histórico,
+      // dobrando a contagem de mortalidade e giro de leito.
+      const batch = writeBatch(db);
+      batch.set(doc(db, "leitos_uti", bedId), pacienteRecuperado);
+      batch.delete(doc(db, "internacoes_historico", docHistorico.id));
+      if (pacienteRecuperado.idInternacao) {
+        batch.set(
+          doc(db, "origens_internacao", pacienteRecuperado.idInternacao),
+          { status: "Ativo", desfecho: null, dataSaida: null },
+          { merge: true }
+        );
+      }
+      await batch.commit();
 
-      // 4. Atualiza a tela instantaneamente
-      const up = [...patients];
-      up[bedIndex] = pacienteRecuperado;
-      setPatients(up);
+      // Atualização funcional + espelho no ref, para não perder alterações
+      // que chegaram entre o getDocs e este ponto.
+      setPatients(anterior => {
+        const nova = [...anterior];
+        nova[bedIndex] = pacienteRecuperado;
+        if (patientsRef && patientsRef.current) patientsRef.current = nova;
+        return nova;
+      });
 
-      // =========================================================================
-      // 💡 AUDITORIA: Registro de reversão de alta
-      // =========================================================================
-      const auditoriaFn = typeof registrarLogAuditoria === "function" 
-        ? registrarLogAuditoria 
+      const auditoriaFn = typeof registrarLogAuditoria === "function"
+        ? registrarLogAuditoria
         : (typeof registarLogAuditoria === "function" ? registarLogAuditoria : null);
-      
       if (auditoriaFn) {
         auditoriaFn(
-          "RECUPERAÇÃO DE PACIENTE (ALTA ANULADA)", 
-          `O desfecho anterior foi apagado do histórico e o paciente regressou ao leito ativo.`, 
-          `Leito ${bedIndex + 1}`, 
+          "RECUPERAÇÃO DE PACIENTE (ALTA ANULADA)",
+          `O desfecho anterior foi apagado do histórico e o paciente regressou ao leito ativo.`,
+          `Leito ${bedIndex + 1}`,
           pacienteRecuperado.nome
         );
       }
-
       alert(`✅ Paciente ${pacienteRecuperado.nome} recuperado com sucesso!`);
-
     } catch (error) {
       console.error("Erro crítico ao recuperar paciente:", error);
       alert("Falha ao recuperar. Verifique o console. Pode ser necessário criar um Índice no Firebase.");
