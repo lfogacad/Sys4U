@@ -15639,7 +15639,6 @@ const imprimirRelatorioGeladeira = () => {
                   <div className="pt-2 border-t border-slate-100">
                     <label className="block text-sm font-bold text-blue-600 mb-2">O que ocorreu?</label>
                     <div className="flex gap-2">
-                      <button onClick={() => setStatusPlantonista('Normal')} className={`flex-1 py-2 text-xs font-bold rounded-lg border ${statusPlantonista === 'Normal' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-500 border-slate-300'}`}>Troca</button>
                       <button onClick={() => setStatusPlantonista('Atestado')} className={`flex-1 py-2 text-xs font-bold rounded-lg border ${statusPlantonista === 'Atestado' ? 'bg-orange-500 text-white border-orange-500' : 'bg-white text-slate-500 border-slate-300'}`}>Atestado</button>
                       <button onClick={() => setStatusPlantonista('Feriado')} className={`flex-1 py-2 text-xs font-bold rounded-lg border ${statusPlantonista === 'Feriado' ? 'bg-cyan-600 text-white border-cyan-600' : 'bg-white text-slate-500 border-slate-300'}`}>Feriado</button>
                       <button onClick={() => setStatusPlantonista('Folga Aniv')} className={`flex-1 py-2 text-xs font-bold rounded-lg border ${statusPlantonista === 'Folga Aniv' ? 'bg-pink-600 text-white border-pink-600' : 'bg-white text-slate-500 border-slate-300'}`}>Folga Aniv</button>

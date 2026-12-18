@@ -5,7 +5,7 @@ import { doc, setDoc, getDocs, getDoc, deleteDoc, collection, addDoc, arrayUnion
          onSnapshot, query, where, updateDoc, orderBy, limit, serverTimestamp, FieldPath, deleteField } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import {
-  Stethoscope, HeartPulse, Brain, Wind, Utensils, Apple,
+  Stethoscope, HeartPulse, Brain, Wind, Utensils, Apple, BedDouble,
   Droplets, Syringe, Pill, Thermometer, Scale, Gauge, Move,
   Activity, ClipboardCheck, FileText, FileCheck, Target, ShieldAlert,
   Printer, Bot, BrainCircuit, Sparkles, Mic, Table, UploadCloud, ListChecks,
@@ -34,6 +34,8 @@ import {
   BRADEN_OPTIONS,
   MORSE_OPTIONS
 } from '../constants/clinicalLists';
+
+import { ROLE_PERMISSIONS } from '../config/perfis';
 
 // Dashboards e Tabs
 import MedicalDashboard from '../features/medical/MedicalDashboard';
@@ -66,6 +68,7 @@ import PhysioEvoModal from './modals/PhysioEvoModal';
 import ChecklistEvoModal from './modals/ChecklistEvoModal';
 import NoraModal from './modals/NoraModal';
 import NutriAdmissionModal from './modals/NutriAdmissionModal';
+import ModalDesignarLeitos from './modals/ModalDesignarLeitos';
 
 // --- PORTAL PARA MODAIS ---
 // Extraído para ./ModalPortal.jsx para evitar import cíclico
@@ -354,6 +357,8 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
   const [justificativaCancelamento, setJustificativaCancelamento] = useState("");
 
   const [dropdownAberto, setDropdownAberto] = useState(false);
+
+  const [modalDesignarLeitos, setModalDesignarLeitos] = useState({ isOpen: false });
 
   const leitosDisponiveis = useMemo(() => {
     return ['1','2','3','4','5','6','7','8','9','10'];
@@ -6817,112 +6822,6 @@ Documento gerado eletronicamente e registrado nos indicadores de performance da 
     }, 250);
   };
 
-// --- MATRIZ DE PERMISSÕES (RBAC) ---
-// Define o que cada perfil pode VER (views) e o que pode EDITAR (edits)
-const ROLE_PERMISSIONS = {
-  "Desenvolvedor": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "management", "reception"],
-    edits: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "management", "reception"],
-    canSeeLeito11: true
-  },
-  "Diretor Administrativo": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "management", "reception"],
-    edits: ["management", "reception"],
-    canSeeLeito11: false
-  },
-  "Gerente de Enfermagem": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "management", "reception"],
-    edits: ["management", "nursing", "tech", "hemodialysis", "reception"],
-    canSeeLeito11: false
-  },
-  "RT da Fisioterapia": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "management", "reception"],
-    edits: ["management", "physio"],
-    canSeeLeito11: false
-  },
-  "CCIH UTI": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "management"],
-    edits: ["management"],
-    canSeeLeito11: false
-  },
-  "CCIH Geral": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "management"],
-    edits: [], // Somente visualiza
-    canSeeLeito11: false
-  },
-  "Médico": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "reception"],
-    edits: ["medical", "nutri", "speech", "reception"],
-    canSeeLeito11: false
-  },
-  "RT Médico": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "reception"],
-    edits: ["management", "medical", "nutri", "speech", "reception"],
-    canSeeLeito11: false
-  },
-  "Enfermeiro": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis", "reception"],
-    edits: ["nursing", "tech", "hemodialysis", "reception"],
-    canSeeLeito11: false
-  },
-  "Fisioterapeuta": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis"],
-    edits: ["physio"],
-    canSeeLeito11: false
-  },
-  "Nutricionista": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis"],
-    edits: ["nutri"],
-    canSeeLeito11: false
-  },
-  "Fonoaudiólogo": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis"],
-    edits: ["speech"],
-    canSeeLeito11: false
-  },
-  // 👇 NOVO PERFIL ADICIONADO AQUI
-  "Psicólogo": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis"],
-    edits: ["psychology"],
-    canSeeLeito11: false
-  },
-  "Téc. em Enf.": {
-    views: ["overview", "tech", "hemodialysis"],
-    edits: ["tech", "hemodialysis"],
-    canSeeLeito11: false
-  },
-  "Nefrologista": {
-    views: ["overview", "medical", "nursing", "physio", "nutri", "speech", "psychology", "tech", "hemodialysis"],
-    edits: ["hemodialysis"],
-    canSeeLeito11: false
-  },
-  "Motorista": {
-    views: [],
-    edits: [],
-    canSeeLeito11: false
-  },
-  "Central de Nutrição": {
-    views: [],
-    edits: [],
-    canSeeLeito11: false
-  },
-  "Administrativo": {
-    views: [],
-    edits: [],
-    canSeeLeito11: false
-  },
-  "Farmácia": {
-    views: [],
-    edits: [],
-    canSeeLeito11: false
-  },
-  "Gerência de Farmácia": {
-    views: [],
-    edits: [],
-    canSeeLeito11: false
-  }
-};
-
 const [isScrolled, setIsScrolled] = useState(false);
 
 // 1. LÊ O CRACHÁ: Aceita tanto 'role' quanto 'perfil' vindo do Firebase
@@ -7181,6 +7080,19 @@ const userRole = userProfile?.role || userProfile?.perfil;
                   >
                     <ListChecks size={18} className="text-amber-600" />
                     <span className="text-xs font-bold whitespace-nowrap">Painel de Metas</span>
+                  </button>
+
+                  {/* ÍCONE 4: DESIGNAR LEITOS */}
+                  <button
+                    onClick={() => {
+                      setDropdownAberto(false);
+                      setModalDesignarLeitos({ isOpen: true });
+                    }}
+                    className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-slate-100 cursor-pointer transition-colors text-slate-700 w-full text-left"
+                    title="Designar Leitos"
+                  >
+                    <BedDouble size={18} className="text-indigo-600" />
+                    <span className="text-xs font-bold whitespace-nowrap">Designar Leitos</span>
                   </button>
                 </div>
               </div>
@@ -9135,6 +9047,19 @@ const userRole = userProfile?.role || userProfile?.perfil;
             </div>
           </div>
         </div>
+      )}
+
+      {modalDesignarLeitos.isOpen && (
+        <ModalPortal>
+          <ModalDesignarLeitos
+            isOpen={modalDesignarLeitos.isOpen}
+            onClose={() => setModalDesignarLeitos({ isOpen: false })}
+            // Leito 11 é de testes: fica fora da designação.
+            // O array tem 11 posições (índices 0..10); o índice 10 é o leito 11.
+            totalLeitos={patients.filter((_, i) => i !== 10).length}
+            userProfile={userProfile}
+          />
+        </ModalPortal>
       )}
 
       {/* Input de arquivo SEMPRE montado — fora do dropdown, para o onChange nunca se perder */}
