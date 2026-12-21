@@ -299,6 +299,80 @@ const checkIsBHBlocked = (bhDateStr, unlockedDates = []) => {
   return now >= blockTime;
 };
 
+// ==============================================================
+// RELÓGIO DE MANAUS + DIA ASSISTENCIAL
+// Fica no MÓDULO, fora do componente: funções declaradas com `const`
+// dentro do componente ficam em temporal dead zone e quebram qualquer
+// useState que as chame mais acima no arquivo
+// (ReferenceError: Cannot access before initialization).
+// ==============================================================
+const MINUTO_MS = 60 * 1000;
+const DIA_MS = 24 * 60 * MINUTO_MS;
+
+const pad2Manaus = (n) => String(n).padStart(2, '0');
+
+// Relógio de Manaus, independente do fuso do aparelho.
+const agoraManaus = () => {
+  const partes = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Manaus',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const p = (t) => Number(partes.find((x) => x.type === t)?.value || 0);
+  let hora = p('hour');
+  if (hora === 24) hora = 0;
+  return {
+    ano: p('year'), mes: p('month'), dia: p('day'),
+    hora, minuto: p('minute'), segundo: p('second'),
+  };
+};
+
+const dataManausISO = () => {
+  const a = agoraManaus();
+  return `${a.ano}-${pad2Manaus(a.mes)}-${pad2Manaus(a.dia)}`;
+};
+
+// Nome antigo preservado: devolve a data de HOJE em Manaus (não UTC).
+const dataLocalISO = () => dataManausISO();
+
+// Plantão (07:00 → 06:59 do dia seguinte), derivado do HORÁRIO ESCOLHIDO.
+const resolverPlantao = (horario) => {
+  const a = agoraManaus();
+  const [h, m] = String(horario || '0:0')
+    .split(':')
+    .map((n) => parseInt(n, 10) || 0);
+
+  const agoraTs = Date.UTC(a.ano, a.mes - 1, a.dia, a.hora, a.minuto, a.segundo || 0);
+  let momentoTs = Date.UTC(a.ano, a.mes - 1, a.dia, h, m, 0);
+
+  // Horário escolhido ainda no futuro (mais de 2h) → pertence a ONTEM.
+  const TOLERANCIA = 120 * MINUTO_MS;
+  if (momentoTs - agoraTs > TOLERANCIA) momentoTs -= DIA_MS;
+
+  const momento = new Date(momentoTs);
+  const plantao = new Date(momentoTs);
+  if (momento.getUTCHours() < 7) plantao.setUTCDate(plantao.getUTCDate() - 1);
+
+  const isoDia = (d) =>
+    `${d.getUTCFullYear()}-${pad2Manaus(d.getUTCMonth() + 1)}-${pad2Manaus(d.getUTCDate())}`;
+
+  return {
+    dataPlantao: isoDia(plantao),
+    dataRegistro: isoDia(momento),
+    dataHora: `${isoDia(momento)}T${pad2Manaus(momento.getUTCHours())}:${pad2Manaus(momento.getUTCMinutes())}:00`,
+    horario: `${pad2Manaus(h)}:${pad2Manaus(m)}`,
+  };
+};
+
+// Plantão em curso AGORA (07:00 → 06:59 do dia seguinte).
+const plantaoDeAgora = () => {
+  const a = agoraManaus();
+  const ref = new Date(Date.UTC(a.ano, a.mes - 1, a.dia, a.hora));
+  if (a.hora < 7) ref.setUTCDate(ref.getUTCDate() - 1);
+  return `${ref.getUTCFullYear()}-${pad2Manaus(ref.getUTCMonth() + 1)}-${pad2Manaus(ref.getUTCDate())}`;
+};
+
 const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -1089,69 +1163,92 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  // Sincroniza Carrinho de EMG (por mês selecionado)
+  // Plantão em curso, reavaliado a cada minuto: às 07:00 o dia assistencial
+  // vira e as checagens precisam refletir isso sem recarregar a página.
+  const [plantaoAtual, setPlantaoAtual] = useState(() => plantaoDeAgora());
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setPlantaoAtual((anterior) => {
+        const novo = plantaoDeAgora();
+        return novo === anterior ? anterior : novo;
+      });
+    }, 60000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Lista do mês — agora em tempo real, e o intervalo cobre a madrugada
+  // final do mês (um plantão de 31/12 pode ter registro em 01/01).
   useEffect(() => {
     if (!db || !mesFiltroCarrinhoEMG) return;
-    
-    const fetchCarrinhoEMG = async () => {
-      setLoadingCarrinhoEMG(true);
-      try {
-        const [ano, mes] = mesFiltroCarrinhoEMG.split('-');
-        const primeiroDia = `${mesFiltroCarrinhoEMG}-01`;
-        const ultimoDia = new Date(Number(ano), Number(mes), 0);
-        const ultimoDiaStr = `${mesFiltroCarrinhoEMG}-${String(ultimoDia.getDate()).padStart(2, '0')}`;
-        
-        const q = query(
-          collection(db, "carrinho_emg"),
-          where("data", ">=", primeiroDia),
-          where("data", "<=", ultimoDiaStr)
-        );
-        
-        const snapshot = await getDocs(q);
-        const dados = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setListaCarrinhoEMG(dados);
-      } catch (error) {
-        console.error("Erro ao buscar carrinho_emg:", error);
-      } finally {
-        setLoadingCarrinhoEMG(false);
-      }
-    };
-    
-    fetchCarrinhoEMG();
-  }, [mesFiltroCarrinhoEMG, db]);
 
-  // Verifica se há carrinho EMG preenchido hoje (carrinho 1 e 2 separadamente)
-  useEffect(() => {
-    if (!db) return;
-    const hoje = new Date().toISOString().split('T')[0];
-    
+    const [ano, mes] = mesFiltroCarrinhoEMG.split('-');
+    const primeiroDia = `${mesFiltroCarrinhoEMG}-01`;
+    const ultimoDia = new Date(Number(ano), Number(mes), 0);
+    const ultimoDiaStr = `${mesFiltroCarrinhoEMG}-${String(ultimoDia.getDate()).padStart(2, '0')}`;
+
+    setLoadingCarrinhoEMG(true);
+
     const q = query(
       collection(db, "carrinho_emg"),
-      where("data", "==", hoje)
+      where("data", ">=", primeiroDia),
+      where("data", "<=", ultimoDiaStr)
     );
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const docs = snapshot.docs.map(doc => doc.data());
-      
-      // Verifica se existe o carrinho 1
-      const temCarrinho1 = docs.some(doc => String(doc.carrinhoNumero) === "1");
-      // Verifica se existe o carrinho 2
-      const temCarrinho2 = docs.some(doc => String(doc.carrinhoNumero) === "2");
-      
-      setCarrinho1Preenchido(temCarrinho1);
-      setCarrinho2Preenchido(temCarrinho2);
-      
-      // O botão só libera se os dois estiverem preenchidos
-      setTemCarrinhoEMGHoje(temCarrinho1 && temCarrinho2);
-    }, (error) => {
-      console.warn("Erro ao verificar carrinho EMG:", error);
-      setTemCarrinhoEMGHoje(true);
-      setCarrinho1Preenchido(true);
-      setCarrinho2Preenchido(true);
-    });
+    // onSnapshot em vez de getDocs: a lista reflete o que foi salvo
+    // sem precisar trocar o filtro de mês.
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const dados = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+        // Ordena pelo instante REAL, não pelo horário — 22:00 de ontem
+        // vem antes das 02:00 de hoje, coisa que "horario" inverteria.
+        dados.sort((a, b) =>
+          String(a.dataHora || `${a.data}T${a.horario || "00:00"}:00`)
+            .localeCompare(String(b.dataHora || `${b.data}T${b.horario || "00:00"}:00`))
+        );
+        setListaCarrinhoEMG(dados);
+        setLoadingCarrinhoEMG(false);
+      },
+      (error) => {
+        console.error("Erro ao sincronizar carrinho_emg:", error);
+        setLoadingCarrinhoEMG(false);
+      }
+    );
 
     return () => unsubscribe();
-  }, [db, currentPatient?.nome]);
+  }, [mesFiltroCarrinhoEMG, db]);
+
+  // Verificação do plantão em curso (carrinho 1 e 2 separadamente).
+  useEffect(() => {
+    if (!db) return;
+
+    const q = query(
+      collection(db, "carrinho_emg"),
+      where("data", "==", plantaoAtual) // 🔑 plantão, não dia civil nem UTC
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const docs = snapshot.docs.map((d) => d.data());
+        const tem1 = docs.some((d) => String(d.carrinhoNumero) === "1");
+        const tem2 = docs.some((d) => String(d.carrinhoNumero) === "2");
+        setCarrinho1Preenchido(tem1);
+        setCarrinho2Preenchido(tem2);
+        setTemCarrinhoEMGHoje(tem1 && tem2);
+      },
+      (error) => {
+        console.warn("Erro ao verificar carrinho EMG:", error);
+        // Mantido o comportamento de falha aberta: sem leitura, não bloqueia a equipe.
+        setTemCarrinhoEMGHoje(true);
+        setCarrinho1Preenchido(true);
+        setCarrinho2Preenchido(true);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [db, plantaoAtual]);
 
   // Alerta de Leito (em tempo real)
   useEffect(() => {
@@ -1388,6 +1485,44 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
         } catch (e) { console.warn("[SYS4U] Não foi possível preservar o cofre nutricional:", e); }
       }
 
+      // 🛡️ PHYSIO: `merge:true` é RASO — o objeto `physio` inteiro substitui o
+      // do servidor. Sem esta união, um save de outro domínio (gasometria, blur,
+      // enfermagem) com physio defasado APAGA o mapa ventilatório.
+      // Regra: se o payload NÃO trouxe a chave, herda do servidor. Se trouxe
+      // (inclusive array vazio, para exclusão explícita), o payload manda.
+      if (payloadBH.physio && typeof payloadBH.physio === 'object') {
+        try {
+          const snapPh = await lerDocServidor();
+          const physioServidor = snapPh && snapPh.exists() ? snapPh.data().physio : null;
+          if (physioServidor && typeof physioServidor === 'object') {
+            Object.keys(physioServidor).forEach((k) => {
+              if (payloadBH.physio[k] === undefined) payloadBH.physio[k] = physioServidor[k];
+            });
+            // vmFlowsheet é o caso crítico: array de colunas do mapa ventilatório
+            if (!Array.isArray(payloadBH.physio.vmFlowsheet) && Array.isArray(physioServidor.vmFlowsheet)) {
+              payloadBH.physio.vmFlowsheet = physioServidor.vmFlowsheet;
+            }
+          }
+        } catch (e) { console.warn("[SYS4U] Não foi possível preservar physio:", e); }
+      }
+
+      // 🛡️ GASOMETRIA: mesma lógica, por COLUNA.
+      // A exclusão de coluna usa deleteField() direto no servidor, então herdar
+      // colunas ausentes do payload não ressuscita coluna excluída.
+      if (payloadBH.gasometriaHistory && typeof payloadBH.gasometriaHistory === 'object') {
+        try {
+          const snapGaso = await lerDocServidor();
+          const gasoServidor = snapGaso && snapGaso.exists() ? snapGaso.data().gasometriaHistory : null;
+          if (gasoServidor && typeof gasoServidor === 'object') {
+            Object.keys(gasoServidor).forEach((col) => {
+              if (payloadBH.gasometriaHistory[col] === undefined) {
+                payloadBH.gasometriaHistory[col] = gasoServidor[col];
+              }
+            });
+          }
+        } catch (e) { console.warn("[SYS4U] Não foi possível preservar gasometria:", e); }
+      }
+
       // 🛡️ SANEAMENTO FINAL: remove qualquer chave com valor `undefined`.
       // O Firestore rejeita `undefined` e derruba o write inteiro —
       // o que fazia a UI reverter e "perder" dados (gasometria, admissão etc.).
@@ -1486,10 +1621,12 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
         const refAtual = (patientsRef.current || []).find(
           (p) => p && p.id === idPendente
         );
-        const usarRef = refAtual
-          && JSON.stringify(refAtual).length >= JSON.stringify(pendente.updatedPatient).length;
-        const payloadAtualizado = usarRef
-          ? JSON.parse(JSON.stringify(refAtual))
+        // 🛡️ O PENDENTE MANDA: ele foi enfileirado DEPOIS e carrega a intenção mais
+        // recente. O ref só preenche chaves de topo que o pendente não trouxe.
+        // Antes, comparar JSON.stringify().length escolhia o ref por ser "maior"
+        // e descartava o payload novo — o mapa ventilatório e a gasometria sumiam.
+        const payloadAtualizado = refAtual
+          ? { ...JSON.parse(JSON.stringify(refAtual)), ...JSON.parse(JSON.stringify(pendente.updatedPatient)) }
           : pendente.updatedPatient;
         console.log("[SAVE-PENDENTE]", {
           idPendente,
@@ -2019,35 +2156,32 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     });
   };
 
-  // Data LOCAL (America/Manaus). new Date().toISOString() devolve UTC:
-  // após 20h locais ele grava a data de AMANHÃ e o registro some da lista do dia.
-  const dataLocalISO = () => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
-
   const salvarCarrinhoEMG = async () => {
     if (!formCarrinho.horario) {
       alert('Selecione o horário da verificação.');
       return;
     }
-    if (salvandoCarrinho) return; // trava duplo toque
+    if (salvandoCarrinho) return;
 
     setSalvandoCarrinho(true);
 
     try {
-      const hoje = dataLocalISO();
+      // 🔑 PLANTÃO: derivado do HORÁRIO ESCOLHIDO, não do relógio do clique.
+      const p = resolverPlantao(formCarrinho.horario);
       const numCarrinho = formCarrinho.carrinhoNumero || '1';
-      const hora = formCarrinho.horario;
+      const hora = p.horario;
 
-      // 🔑 ID DETERMINÍSTICO: mesma data + mesmo horário + mesmo carrinho
-      // grava SEMPRE no mesmo documento. Antes era addDoc — cada tentativa
-      // criava um documento novo, então repetir duplicava em vez de corrigir.
-      const docId = `emg_${hoje}_${hora.replace(':', '')}_c${numCarrinho}`;
+      // ID DETERMINÍSTICO no plantão + horário + carrinho:
+      // repetir a verificação corrige o mesmo documento em vez de duplicar.
+      const docId = `emg_${p.dataPlantao}_${hora.replace(':', '')}_c${numCarrinho}`;
 
       const registro = {
         id: docId,
-        data: hoje,
+        // `data` = dia do PLANTÃO (07:00 → 06:59 do dia seguinte).
+        // É o campo que a lista usa para agrupar.
+        data: p.dataPlantao,
+        dataRegistro: p.dataRegistro,  // data real do momento
+        dataHora: p.dataHora,          // ordenação cronológica
         horario: hora,
         carrinhoNumero: numCarrinho,
         lacreCarrinho: formCarrinho.lacreCarrinho || '',
@@ -2057,7 +2191,6 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
         gelCondutor: formCarrinho.gelCondutor || '',
         tabua: formCarrinho.tabua || '',
         preenchidoPor: userProfile?.nome || 'Não identificado',
-        criadoEm: new Date(),
         atualizadoEm: new Date(),
       };
 
@@ -2086,8 +2219,6 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
 
   const salvarGeladeira = async () => {
     const temp = modalGeladeira.temperatura;
-    // String vazia ou null bloqueiam. Temperatura 0 °C é válida e precisa passar
-    // (o teste `!temp` rejeitava 0, que é truthy-false em JS).
     if (!modalGeladeira.horario || temp === '' || temp === null || temp === undefined) {
       alert('Informe o horário e a temperatura da geladeira.');
       return;
@@ -2097,25 +2228,32 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     setSalvandoGeladeira(true);
 
     try {
-      const hoje = dataLocalISO();
-      const hora = modalGeladeira.horario;
-      const docId = `geladeira_${hoje}_${hora.replace(':', '')}`;
+      // 🔑 PLANTÃO: mesma regra do carrinho EMG.
+      const p = resolverPlantao(modalGeladeira.horario);
+      const hora = p.horario;
+      const docId = `geladeira_${p.dataPlantao}_${hora.replace(':', '')}`;
 
       await setDoc(doc(db, 'geladeira', docId), {
         id: docId,
-        data: hoje,
+        data: p.dataPlantao,           // dia do plantão
+        dataRegistro: p.dataRegistro,  // data real
+        dataHora: p.dataHora,          // ordenação cronológica
         horario: hora,
         temperatura: temp,
         preenchidoPor: userProfile?.nome || 'Não identificado',
-        timestamp: new Date().toISOString(),
+        timestamp: new Date().toISOString(), // UTC — só para auditoria
         atualizadoEm: new Date(),
       }, { merge: true });
+
+      // Auditoria, igual ao carrinho EMG (antes a geladeira não registrava).
+      if (typeof handleBlurSave === 'function') {
+        handleBlurSave(`Geladeira: ${temp}°C às ${hora} por ${userProfile?.nome || 'N/I'}`);
+      }
 
       setModalGeladeiraAberto(false);
       setModalGeladeira({ horario: '', temperatura: '', preenchidoPor: '' });
     } catch (err) {
       console.error('Erro ao salvar geladeira:', err);
-      // Antes era silencioso: falhava e ninguém sabia, então repetia o salvamento.
       alert(`Erro ao salvar a temperatura da geladeira: ${err?.message || 'tente novamente'}`);
     } finally {
       setSalvandoGeladeira(false);
@@ -7983,6 +8121,7 @@ const userRole = userProfile?.role || userProfile?.perfil;
         getTempoVMText={getTempoVMText}
         updateNested={updateNested}
         excluirColunaVm={excluirColunaVm}
+        onSave={save}
       />
 
       {/* MODAL: GERADOR DE EVOLUÇÃO DA FISIOTERAPIA */}

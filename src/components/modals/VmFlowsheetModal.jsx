@@ -7,6 +7,7 @@ const VmFlowsheetModal = ({
   currentPatient,
   handleAddVmEntry,
   updateVmEntry,
+  onSave,
   handleBlurSave,
   getDaysD1,
   getTempoVMText,
@@ -302,48 +303,25 @@ const VmFlowsheetModal = ({
     setSalvando(true);
     setErro(null);
     try {
-      // ── ESTRATÉGIA UNIFICADA ──────────────────────────────────────────
-      // Em vez de disparar várias operações assíncronas (add/update/excluir)
-      // lendo currentPatient (stale na 1ª tentativa), montamos o array FINAL
-      // uma única vez e persistimos com UMA operação. Isso garante que
-      // as edições de colunas recém-adicionadas NÃO se percam.
-
-      // 1) Monta o array final a partir do draft (já com id em todas as entradas)
+      // 1) Array final a partir do draft (todas as entradas já têm id)
       const finalArray = vmDraft.map(e => ({ ...e }));
 
-      // 2) Persiste com um único updateNested — o array completo substitui o antigo
+      // 2) Atualiza o estado do pai (a tela reflete ao fechar)
       if (typeof updateNested === 'function') {
         updateNested("physio", "vmFlowsheet", finalArray);
-      } else {
-        // Fallback: mantém o comportamento antigo (add/update/excluir separados)
-        for (const id of colunasExcluidas) {
-          const alvo = originalRef.current.find(e => e.id === id);
-          if (alvo && typeof excluirColunaVm === 'function') excluirColunaVm(alvo);
-        }
-        const adicionadas = vmDraft.filter(e => colunasAdicionadas.includes(e.id));
-        for (const nova of adicionadas) {
-          if (typeof handleAddVmEntry === 'function') handleAddVmEntry(nova);
-        }
-        const listaAtual = currentPatient?.physio?.vmFlowsheet || [];
-        for (const entry of vmDraft) {
-          const original = originalRef.current.find(o => o.id === entry.id);
-          if (!original) continue;
-          const idx = listaAtual.findIndex(e => e.id === entry.id);
-          if (idx < 0) continue;
-          Object.keys(entry).forEach(key => {
-            if (key === 'id') return;
-            const antes = original[key];
-            const depois = entry[key];
-            const mudou = typeof depois === 'boolean'
-              ? !!antes !== !!depois
-              : String(antes ?? '') !== String(depois ?? '');
-            if (mudou) updateVmEntry(idx, key, depois);
-          });
-        }
       }
 
-      // 3) Auditoria (não sobrescreve mais o array: só registra o log)
-      if (typeof handleBlurSave === 'function') {
+      // 3) 🔑 PAYLOAD COMPLETO, montado AQUI — não lido do estado do pai.
+      // `updateNested` só AGENDA o setState; ler o paciente do pai neste ponto
+      // devolve o physio ANTIGO, e o merge:true (raso em physio) apaga o mapa.
+      const base = JSON.parse(JSON.stringify(currentPatient || {}));
+      base.physio = { ...(base.physio || {}), vmFlowsheet: finalArray };
+
+      if (typeof onSave === 'function') {
+        await onSave(base, "Mapa SV: Salvou alterações do Mapa Ventilatório");
+      } else if (typeof handleBlurSave === 'function') {
+        // Fallback: só registra auditoria. Sem onSave, o mapa NÃO é garantido —
+        // ver Patch B, que liga onSave={save} na renderização do modal.
         handleBlurSave("Mapa SV: Salvou alterações do Mapa Ventilatório");
       }
 

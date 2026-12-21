@@ -2068,51 +2068,51 @@ const TRE_CHECKLIST = [
                               const draftCell = gasoDraft[col]?.[param];
                               if (draftCell === undefined) return;
 
-                              // 🔒 Trava o listener de snapshot enquanto gravamos.
-                              // `typeof` protege contra variável não declarada neste componente.
                               if (typeof localEditRef !== "undefined" && localEditRef) {
                                 localEditRef.current = true;
                               }
 
-                              let payloadParaSalvar = null;
+                              // 1) Monta o payload FORA do updater.
+                              // Efeito colateral dentro do setPatients NÃO é
+                              // confiável: o React pode executar o updater só na
+                              // fase de render, depois desta função terminar.
+                              const atual = patients[activeTab] || {};
+                              const p = JSON.parse(JSON.stringify(atual));
+                              if (!p.gasometriaHistory) p.gasometriaHistory = {};
+                              if (!p.gasometriaHistory[col]) p.gasometriaHistory[col] = {};
 
-                              setPatients(prev => {
+                              // 2) Célula editada
+                              p.gasometriaHistory[col][param] = draftCell;
+
+                              // 3) Aplica os demais rascunhos pendentes desta coluna
+                              const draftsDaColuna = gasoDraft[col] || {};
+                              Object.keys(draftsDaColuna).forEach((outroParam) => {
+                                p.gasometriaHistory[col][outroParam] = draftsDaColuna[outroParam];
+                              });
+
+                              // 4) P/F com os valores já atualizados
+                              const num = (v) => parseFloat(String(v ?? '').replace(',', '.'));
+                              const pao2 = num(p.gasometriaHistory[col]["PaO2"]);
+                              const fio2Raw = num(p.gasometriaHistory[col]["FiO2"]);
+                              if (!isNaN(pao2) && !isNaN(fio2Raw) && fio2Raw > 0) {
+                                const fio2Dec = fio2Raw >= 1 ? fio2Raw / 100 : fio2Raw;
+                                p.gasometriaHistory[col]["P/F"] = (pao2 / fio2Dec).toFixed(0);
+                              } else {
+                                p.gasometriaHistory[col]["P/F"] = "";
+                              }
+
+                              // 5) Estado
+                              setPatients((prev) => {
                                 const up = [...prev];
-                                const p = JSON.parse(JSON.stringify(up[activeTab] || {}));
-                                if (!p.gasometriaHistory) p.gasometriaHistory = {};
-                                if (!p.gasometriaHistory[col]) p.gasometriaHistory[col] = {};
-
-                                // 1) Grava a célula editada
-                                p.gasometriaHistory[col][param] = draftCell;
-
-                                // 2) Aplica TODOS os rascunhos pendentes desta coluna
-                                const draftsDaColuna = gasoDraft[col] || {};
-                                Object.keys(draftsDaColuna).forEach((outroParam) => {
-                                  p.gasometriaHistory[col][outroParam] = draftsDaColuna[outroParam];
-                                });
-
-                                // 3) Recalcula P/F com os valores JÁ atualizados
-                                const num = (v) => parseFloat(String(v ?? '').replace(',', '.'));
-                                const pao2 = num(p.gasometriaHistory[col]["PaO2"]);
-                                const fio2Raw = num(p.gasometriaHistory[col]["FiO2"]);
-
-                                if (!isNaN(pao2) && !isNaN(fio2Raw) && fio2Raw > 0) {
-                                  const fio2Dec = fio2Raw >= 1 ? fio2Raw / 100 : fio2Raw;
-                                  p.gasometriaHistory[col]["P/F"] = (pao2 / fio2Dec).toFixed(0);
-                                } else {
-                                  p.gasometriaHistory[col]["P/F"] = "";
-                                }
-
                                 up[activeTab] = p;
-                                payloadParaSalvar = p;
                                 return up;
                               });
 
-                              if (payloadParaSalvar) {
-                                save(payloadParaSalvar, `Gasometria: Editou ${param} (Ref: ${col})`);
-                              }
+                              // 6) Persistência — agora com o payload garantido
+                              save(p, `Gasometria: Editou ${param} (Ref: ${col})`);
 
-                              setGasoDraft(prev => {
+                              // 7) Limpa o rascunho
+                              setGasoDraft((prev) => {
                                 const next = { ...prev, [col]: { ...(prev[col] || {}) } };
                                 delete next[col][param];
                                 if (!Object.keys(next[col]).length) delete next[col];
