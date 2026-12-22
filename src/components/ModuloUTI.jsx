@@ -373,6 +373,15 @@ const plantaoDeAgora = () => {
   return `${ref.getUTCFullYear()}-${pad2Manaus(ref.getUTCMonth() + 1)}-${pad2Manaus(ref.getUTCDate())}`;
 };
 
+// Carimbo de log no fuso de Manaus — DD-MM-AAAA HH:MM:SS.
+// A auditoria estava em UTC (toISOString) e parecia ter 4h de diferença
+// dos registros clínicos, que usam hora local.
+const carimboManaus = (comZona = true) => {
+  const a = agoraManaus();
+  const base = `${pad2Manaus(a.dia)}-${pad2Manaus(a.mes)}-${a.ano} ${pad2Manaus(a.hora)}:${pad2Manaus(a.minuto)}:${pad2Manaus(a.segundo)}`;
+  return comZona ? `${base} (Manaus)` : base;
+};
+
 const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -6005,6 +6014,15 @@ const handleFinalizeNursingAdmission = async () => {
     const adm = r.admissionData || r.admissoes || {};
     const historia = adm.historia || "Sem registro prévio";
 
+    // Concordância de gênero — cada handler declara o seu `isFem`
+    // (não existe versão global no componente). `g` fica junto para que
+    // os helpers de redação e o statusCardio usem o mesmo par.
+    const sexoPac = String(
+      r.sexo ?? pacientesRef?.current?.[activeTab]?.sexo ?? ""
+    ).trim().toLowerCase();
+    const isFem = sexoPac === "f" || sexoPac.startsWith("fem");
+    const g = (fem, masc) => (isFem ? fem : masc);
+
     // 4. PROCESSAMENTO DE LESÕES (Blindagem contra apagamento)
     const lesoesLista = nursingData.lesoes || r.enfermagem?.lesoes || r.admissaoEnfermagem?.lesoes || [];
     const textoLesoes = lesoesLista.length > 0 
@@ -6046,13 +6064,17 @@ const handleFinalizeNursingAdmission = async () => {
     const frNum = parseInt(primeiraFR);
     const spo2Num = parseInt(primeiraSpO2);
 
-    const statusCardio = isNaN(fcNum) ? "não avaliado" : fcNum > 100 ? "Taquicárdica" : fcNum < 60 ? "Bradicárdica" : "Normocárdica";
-    const statusResp = isNaN(frNum) ? "não avaliado" : frNum > 20 ? "Taquipneica" : frNum < 12 ? "Bradipneica" : "Eupneica";
+    const statusCardio = isNaN(fcNum)
+      ? "Ritmo não avaliado"
+      : fcNum > 100 ? g("Taquicárdica", "Taquicárdico")
+      : fcNum < 60 ? g("Bradicárdica", "Bradicárdico")
+      : g("Normocárdica", "Normocárdico");
 
-    let descricaoSat = "não avaliada";
-    if (!isNaN(spo2Num)) {
-      descricaoSat = spo2Num < 89 ? "baixa" : spo2Num <= 92 ? "rasa (89-92%)" : "boa";
-    }
+    const statusResp = isNaN(frNum)
+      ? "Padrão respiratório não avaliado"
+      : frNum > 20 ? g("Taquipneica", "Taquipneico")
+      : frNum < 12 ? g("Bradipneica", "Bradipneico")
+      : g("Eupneica", "Eupneico");
 
     const descricaoEC = nursingData.enchimentoCapilar?.includes("<")
       ? "preservado"
@@ -6064,7 +6086,7 @@ const handleFinalizeNursingAdmission = async () => {
 
     let textoDiurese = nursingData.diurese || "não avaliada";
     if (nursingData.diureseCaracteristica && nursingData.diurese !== "Ausente") {
-      textoDiurese += ` (${nursingData.diureseCaracteristica})`;
+      textoDiurese += ` (${String(nursingData.diureseCaracteristica).toLowerCase()})`;
     }
     const temSVD = nursingData.svdData ? ", com sonda vesical de demora instalada" : "";
 
@@ -6072,7 +6094,133 @@ const handleFinalizeNursingAdmission = async () => {
     const temSinaisFlogisticos = nursingData.sinaisFlogisticos ? " — ATENÇÃO: sinais flogísticos presentes!" : "";
 
     const cuidadosEnf = nursingData.cuidadosEnfermagem || "";
-          
+
+    // ============================================================
+    // HELPERS DE REDAÇÃO — normalizam capitalização, concordância e
+    // as frases montadas a partir de valores de <select>.
+    // ============================================================
+    const minusculaInicial = (s) => {
+      const t = String(s ?? "").trim();
+      if (!t) return "";
+      const primeiraPalavra = t.split(/\s+/)[0];
+      // Preserva siglas e valores numéricos (VM, VNI, TQT, O₂, 90%...)
+      if (/^[A-Z0-9]{2,}[()%]?$/.test(primeiraPalavra)) return t;
+      return t.charAt(0).toLowerCase() + t.slice(1);
+    };
+
+    // ---------- NEUROLÓGICO ----------
+    const textoNeurologico = (() => {
+      const nivelBruto = String(adm.conscienciaBasal || adm.exameNeuro || "").trim();
+      const nivel = nivelBruto
+        ? minusculaInicial(nivelBruto)
+        : g("vigil e orientada", "vigil e orientado");
+
+      const pupilasBruto = String(adm.pupilas || "").trim();
+      if (!pupilasBruto) return `Paciente ${nivel}, pupilas não avaliadas.`;
+      return `Paciente ${nivel}, pupilas ${minusculaInicial(pupilasBruto)}.`;
+    })();
+
+    // ---------- SUPORTE DE O₂ ----------
+    // Usa exatamente as opções do select: Ar Ambiente, Cateter Nasal,
+    // Máscara de Venturi, Máscara não Reinalante, VM, VNI, TQT.
+    const textoSuporte = (() => {
+      const bruto = String(nursingData.suporteO2 || "").trim();
+      const chave = bruto.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      if (!chave) return "em suporte de O₂ não especificado";
+      if (chave.includes("ar ambiente")) return "em ar ambiente";
+      if (chave.includes("cateter")) return "sob cateter nasal de O₂";
+      if (chave.includes("venturi")) return "sob máscara de Venturi";
+      if (chave.includes("reinalante")) return "sob máscara não reinalante";
+      if (chave.startsWith("vm") || chave.includes("ventilacao mecanica")) return "em ventilação mecânica invasiva";
+      if (chave.includes("vni")) return "em ventilação não invasiva (VNI)";
+      if (chave.includes("tqt") || chave.includes("traqueostomia")) return "em macronebulização por traqueostomia";
+      return `em ${minusculaInicial(bruto)}`;
+    })();
+
+    // ---------- ESFORÇO VENTILATÓRIO ----------
+    // "Sem esforço" não pode entrar em "com esforço ventilatório X".
+    const textoEsforco = (() => {
+      const v = String(nursingData.esforcoRespiratorio || "").trim();
+      if (!v) return ", esforço ventilatório não especificado";
+      if (/^sem\b/i.test(v)) return ", sem esforço ventilatório";
+      const semCom = v.replace(/^com\s+/i, "").trim();
+      const grau = semCom.replace(/^esfor[çc]o\s+/i, "").trim();
+      if (/^(leve|moderado|intenso|acentuado|discreto|m[ií]nimo)$/i.test(grau)) {
+        return `, com esforço ventilatório ${minusculaInicial(grau)}`;
+      }
+      return `, ${minusculaInicial(v)}`;
+    })();
+
+    // ---------- SATURAÇÃO ----------
+    // O qualificador vem DEPOIS do substantivo, como em texto clínico.
+    const textoSaturacao = (() => {
+      if (isNaN(spo2Num)) return "saturação periférica não avaliada";
+      const qualif = spo2Num < 89 ? "baixa" : spo2Num <= 92 ? "limítrofe" : "adequada";
+      return `saturação periférica ${qualif} (SpO₂: ${spo2Num}%)`;
+    })();
+
+    // ---------- PELE E MUCOSAS ----------
+    const textoMucosas = (() => {
+      const termos = [minusculaInicial(nursingData.coloracaoPele || g("Normocorada", "Normocorado"))];
+
+      const cianose = String(nursingData.cianose || "");
+      const temCianose = /cian[oó]tic/i.test(cianose) && !/a-?cian/i.test(cianose);
+      termos.push(temCianose ? g("cianótica", "cianótico") : g("acianótica", "acianótico"));
+
+      const ictericia = String(nursingData.ictericia || "");
+      const temIctericia = /ict[eé]ric/i.test(ictericia) && !/anict/i.test(ictericia);
+      termos.push(temIctericia ? g("ictérica", "ictérico") : g("anictérica", "anictérico"));
+
+      const texto = termos.filter(Boolean).join(", ");
+      return texto.charAt(0).toUpperCase() + texto.slice(1);
+    })();
+
+    // ============================================================
+    // GLICEMIA (HGT) — lida do BH do dia assistencial.
+    // Na admissão há UMA única aferição, então a frase é direta:
+    // "112 mg/dL — euglicêmico".
+    // Limiares da evolução: hipoglicemia < 70 | hiperglicemia > 180.
+    // Sem nenhum HGT, a linha não é gerada.
+    // ============================================================
+    const textoGlicemia = (() => {
+      const achados = [];
+      if (r.bh && typeof r.bh === "object") {
+        const horasVistas = new Set();
+        ["gains", "losses", "vitals"].forEach((cat) => {
+          const mapa = r.bh[cat];
+          if (!mapa || typeof mapa !== "object") return;
+          Object.keys(mapa).forEach((hora) => {
+            if (horasVistas.has(hora)) return;          // 1 registro por hora
+            const cel = mapa[hora];
+            if (!cel || typeof cel !== "object") return;
+            const chave = Object.keys(cel).find((k) => /^hgt/i.test(String(k || "").trim()));
+            if (!chave) return;
+            const v = parseFloat(String(cel[chave]).replace(",", "."));
+            if (!(v > 0)) return;
+            horasVistas.add(hora);
+            achados.push({ hora, valor: v });
+          });
+        });
+        achados.sort((a, b) => String(a.hora).localeCompare(String(b.hora)));
+      }
+
+      if (!achados.length) return "";
+
+      const ultima = achados[achados.length - 1];
+      const estado =
+        ultima.valor < 70 ? g("hipoglicêmica", "hipoglicêmico")
+        : ultima.valor > 180 ? g("hiperglicêmica", "hiperglicêmico")
+        : g("euglicêmica", "euglicêmico");
+
+      // Caso real da admissão: uma única aferição
+      if (achados.length === 1) return `${ultima.valor} mg/dL — ${estado}`;
+
+      // Guarda de segurança: se o BH já tiver mais de uma (registro posterior)
+      const menor = Math.min(...achados.map((x) => x.valor));
+      const maior = Math.max(...achados.map((x) => x.valor));
+      return `${ultima.valor} mg/dL — ${estado} (mín. ${menor} / máx. ${maior} em ${achados.length} aferições)`;
+    })();
+
     // 5. O NOVO CARIMBADOR (Texto Integrado para Evolução)
     const text = `ADMISSÃO DE ENFERMAGEM
 
@@ -6087,18 +6235,17 @@ SSVV DA ADMISSÃO
 ${!isNaN(fcNum) ? `FC: ${fcNum} bpm` : "FC: não registrada"} | ${!isNaN(frNum) ? `FR: ${frNum} ipm` : "FR: não registrada"} | ${!isNaN(spo2Num) ? `SpO₂: ${spo2Num}%` : "SpO₂: não registrada"}${primeiraTemp ? ` | Temp: ${primeiraTemp}°C` : ""}${primeiraPAS ? ` | PA: ${primeiraPAS}` : ""}${primeiraPAD ? `/${primeiraPAD}` : ""}${primeiraPAM ? ` (PAM: ${primeiraPAM})` : ""}
 
 AVALIAÇÃO POR SISTEMAS
-Neurológico: Paciente ${nivelConsciencia}, pupilas ${pupilas}.
-Cardiovascular: ${statusCardio} (FC: ${primeiraFC || "n/r"} bpm), pulsos periféricos ${nursingData.pulsos || "não especificado"}, tempo de enchimento capilar ${descricaoEC}.
-Respiratório: ${statusResp} (FR: ${primeiraFR || "n/r"} ipm)${estaEmArAmbiente ? " em ar ambiente" : ` em ${nursingData.suporteO2 || "suporte de O2 não especificado"}`}, com esforço ventilatório ${nursingData.esforcoRespiratorio || "não especificado"}. Com ${descricaoSat} saturação periférica (SpO₂: ${primeiraSpO2 || "n/r"}%).
+Neurológico: ${textoNeurologico}
+Cardiovascular: ${statusCardio}${!isNaN(fcNum) ? ` (FC: ${fcNum} bpm)` : ""}, pulsos periféricos ${minusculaInicial(nursingData.pulsos || "não especificados")}, tempo de enchimento capilar ${descricaoEC}.
+Respiratório: ${statusResp}${!isNaN(frNum) ? ` (FR: ${frNum} ipm)` : ""} ${textoSuporte}${textoEsforco}. ${textoSaturacao.charAt(0).toUpperCase() + textoSaturacao.slice(1)}.
 Abdome: ${nursingData.abdome || "Flácido, indolor à palpação, ruídos hidroaéreos presentes."}
-Pele e mucosas: ${nursingData.coloracaoPele || "Normocorado(a)"}${nursingData.cianose === "Cianótico" ? ", Cianótico" : ", Acianótico"}${nursingData.ictericia?.includes("Ictérico") ? `, ${nursingData.ictericia}` : ", Anictérico"}. ${textoLesoes.includes("Pele íntegra") ? "Sem lesões cutâneas." : `\nLesões:\n${textoLesoes}`}
+Pele e mucosas: ${textoMucosas}. ${textoLesoes.includes("Pele íntegra") ? "Sem lesões cutâneas." : `\nLesões:\n${textoLesoes}`}
 Diurese: ${textoDiurese}${temSVD}.
-
-DISPOSITIVOS INVASIVOS:
+${textoGlicemia ? `Glicemia: ${textoGlicemia}.\n\n` : ""}DISPOSITIVOS INVASIVOS:
 AVP: ${nursingData.avpLocal ? `${nursingData.avpLocal} (Data: ${formatarData(nursingData.avpData)})` : "Não possui"}
-CVC/PICC: ${nursingData.cvcLocal ? `${nursingData.cvcLocal} (Ins: ${formatarData(nursingData.cvcData)}) ${nursingData.cvcRetiradaData ? `| RETIRADA: ${formatarData(nursingData.cvcRetiradaData)}` : ""}` : "Não possui"}
-SHILEY: ${nursingData.shileyLocal ? `${nursingData.shileyLocal} (Ins: ${formatarData(nursingData.shileyData)}) ${nursingData.shileyRetiradaData ? `| RETIRADA: ${formatarData(nursingData.shileyRetiradaData)}` : ""}` : "Não possui"}
-SVD: ${nursingData.svdData ? `Sim (Ins: ${formatarData(nursingData.svdData)}) ${nursingData.svdRetiradaData ? `| RETIRADA: ${formatarData(nursingData.svdRetiradaData)}` : ""}` : "Não possui"}
+CVC/PICC: ${nursingData.cvcLocal ? `${nursingData.cvcLocal} (Ins: ${formatarData(nursingData.cvcData)})${nursingData.cvcRetiradaData ? `| RETIRADA: ${formatarData(nursingData.cvcRetiradaData)}` : ""}` : "Não possui"}
+SHILEY: ${nursingData.shileyLocal ? `${nursingData.shileyLocal} (Ins: ${formatarData(nursingData.shileyData)})${nursingData.shileyRetiradaData ? `| RETIRADA: ${formatarData(nursingData.shileyRetiradaData)}` : ""}` : "Não possui"}
+SVD: ${nursingData.svdData ? `Sim (Ins: ${formatarData(nursingData.svdData)})${nursingData.svdRetiradaData ? `| RETIRADA: ${formatarData(nursingData.svdRetiradaData)}` : ""}` : "Não possui"}
 SNE: ${nursingData.sneCm ? `Fixação em ${nursingData.sneCm} cm (Data: ${formatarData(nursingData.sneData)})` : "Não possui"}
 Drenos: ${nursingData.drenoTipo || "Nenhum"}
 
