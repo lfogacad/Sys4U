@@ -12,7 +12,24 @@ const PhysioAdmissionModal = ({
   handleSyncGasometriaAdmissao,
   isReadOnly
 }) => {
-  console.log("Dados recebidos no Modal:", physioData);
+
+  // Log de diagnóstico: uma vez por abertura do modal, só em desenvolvimento.
+  // No corpo do componente ele rodava a cada re-render (o modal re-renderiza
+  // muitas vezes ao abrir, e o setPhysioData da P/F adiciona mais renders),
+  // segurando o objeto inteiro no console. A dependência é a ABERTURA + leito,
+  // não o `physioData` — que muda a cada tecla e voltaria a poluir.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    if (!showPhysioModal) return;
+    console.log("[PhysioAdmissionModal] aberto", {
+      leito: activeTab,
+      expansibilidadeTipo: physioData?.expansibilidadeTipo,
+      auscultaPulmonar: physioData?.auscultaPulmonar,
+      tosse: physioData?.tosse,
+      secrecao: physioData?.secrecao,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showPhysioModal, activeTab]);
 
   // Cálculo automático da P/F sempre que PaO2 ou FiO2 mudam
   useEffect(() => {
@@ -28,7 +45,7 @@ const PhysioAdmissionModal = ({
         setPhysioData(prev => ({ ...prev, gaso_PF: String(pfArredondado) }));
       }
     }
-  }, [physioData.gaso_PaO2, physioData.gaso_FiO2]);
+  }, [physioData.gaso_PaO2, physioData.gaso_FiO2, setPhysioData]);
   
   return (
     <div className="fixed inset-0 bg-slate-900/80 z-[80] flex items-center justify-center p-2 md:p-4 animate-fadeIn overflow-y-auto">
