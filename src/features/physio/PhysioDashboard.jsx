@@ -650,42 +650,67 @@ const handleFluxoO2Change = (novoFluxo, suporteAtual) => {
   };
 
   const salvarAspiracaoFisio = () => {
-  const hoje = new Date().toLocaleDateString('pt-BR');
-  
-  // Monta o texto descritivo que irá para o histórico/auditoria de procedimentos do leito
-  const textoProcedimento = `Realizada aspiração traqueal por sistema ${modalAspiracaoFisio.sistema?.toLowerCase()} via ${modalAspiracaoFisio.viaAerea}. Secreção em ${modalAspiracaoFisio.quantidade?.toLowerCase()} quantidade, aspecto ${modalAspiracaoFisio.caracteristica?.toLowerCase()} e coloração ${modalAspiracaoFisio.coloracao?.toLowerCase()}.${modalAspiracaoFisio.oxigenacaoPre ? ` SatO2 pré-procedimento: ${modalAspiracaoFisio.oxigenacaoPre}%.` : ''}${modalAspiracaoFisio.intercorrencias ? ` Intercorrências: ${modalAspiracaoFisio.intercorrencias}` : ' Sem intercorrências.'}`;
+    const textoProcedimento = `Realizada aspiração traqueal por sistema ${modalAspiracaoFisio.sistema?.toLowerCase()} via ${modalAspiracaoFisio.viaAerea}. Secreção em ${modalAspiracaoFisio.quantidade?.toLowerCase()} quantidade, aspecto ${modalAspiracaoFisio.caracteristica?.toLowerCase()} e coloração ${modalAspiracaoFisio.coloracao?.toLowerCase()}.${modalAspiracaoFisio.oxigenacaoPre ? ` SatO2 pré-procedimento: ${modalAspiracaoFisio.oxigenacaoPre}%.` : ''}${modalAspiracaoFisio.intercorrencias ? ` Intercorrências: ${modalAspiracaoFisio.intercorrencias}` : ' Sem intercorrências.'}`;
 
-  // Cria a estrutura para salvar no histórico de procedimentos da fisioterapia
-  const novoRegistro = {
-    id: `aspiracao_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    tipo: "Aspiração Traqueal",
-    data: new Date().toISOString(),
-    horario: modalAspiracaoFisio.horario,
-    detalhes: modalAspiracaoFisio,
-    textoFormatado: textoProcedimento
+    // Timestamp no fuso LOCAL. toISOString() devolve UTC: após 20h em Manaus
+    // ele grava a data de amanhã e o procedimento "muda de dia" na lista.
+    const agora = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const isoLocal = `${agora.getFullYear()}-${pad(agora.getMonth() + 1)}-${pad(agora.getDate())}T${pad(agora.getHours())}:${pad(agora.getMinutes())}:00`;
+
+    const novoRegistro = {
+      id: `aspiracao_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      tipo: "Aspiração Traqueal",
+      data: isoLocal,
+      horario: modalAspiracaoFisio.horario || '',
+      registradoPor: userProfile?.nome || 'Não identificado',
+      detalhes: modalAspiracaoFisio,
+      textoFormatado: textoProcedimento,
+    };
+
+    // Payload montado FORA de qualquer setState: `updateNested` só AGENDA a
+    // atualização, então ler `currentPatient` depois dele devolveria o physio
+    // antigo — e o merge raso do Firestore substituiria o objeto no servidor.
+    const base = JSON.parse(JSON.stringify(currentPatient || {}));
+    const physioAtual = base.physio || {};
+    const listaAtual = Array.isArray(physioAtual.procedimentosDiarios)
+      ? physioAtual.procedimentosDiarios
+      : [];
+
+    // União por id: não perde procedimento registrado por outra aba/aparelho.
+    const mapa = new Map();
+    [...listaAtual, novoRegistro].forEach((p) => {
+      if (p && p.id) mapa.set(p.id, p);
+    });
+    const atualizado = [...mapa.values()].sort((a, b) =>
+      String(a.data || '').localeCompare(String(b.data || ''))
+    );
+
+    base.physio = {
+      ...physioAtual,
+      secrecao: true,
+      secrecaoAspecto: modalAspiracaoFisio.caracteristica || '',
+      secrecaoColoracao: modalAspiracaoFisio.coloracao || '',
+      secrecaoQtd: modalAspiracaoFisio.quantidade || '',
+      procedimentosDiarios: atualizado,
+    };
+
+    // Tela
+    updateNested("physio", "secrecao", true);
+    updateNested("physio", "secrecaoAspecto", modalAspiracaoFisio.caracteristica || '');
+    updateNested("physio", "secrecaoColoracao", modalAspiracaoFisio.coloracao || '');
+    updateNested("physio", "secrecaoQtd", modalAspiracaoFisio.quantidade || '');
+    updateNested("physio", "procedimentosDiarios", atualizado);
+
+    // Persistência: `save` já vem por props do ModuloUTI.
+    if (typeof save === "function") {
+      save(base, `Fisioterapia: Registrou Aspiração Traqueal às ${modalAspiracaoFisio.horario}`);
+    } else {
+      console.error("[SYS4U] Prop `save` não chegou ao PhysioDashboard — aspiração NÃO persistida.");
+    }
+
+    setModalAspiracaoFisio((prev) => ({ ...prev, isOpen: false }));
   };
-
-  // 1. Injeta no array de histórico de procedimentos do paciente (exemplo de estrutura padrão)
-  const historicoAtual = currentPatient.physio?.procedimentosDiarios || [];
-  const atualizado = [...historicoAtual, novoRegistro];
-
-  // Atualiza também os campos da PhysioDashboard (última avaliação)
-  updateNested("physio", "secrecao", true);
-  updateNested("physio", "secrecaoAspecto", modalAspiracaoFisio.caracteristica || "");
-  updateNested("physio", "secrecaoColoracao", modalAspiracaoFisio.coloracao || "");
-  updateNested("physio", "secrecaoQtd", modalAspiracaoFisio.quantidade || "");
-  
-  // 2. Salva no estado e no Firebase
-  updateNested("physio", "procedimentosDiarios", atualizado);
-  
-  // 3. Dispara o salvamento geral com o log clínico correto
-  if (typeof handleBlurSave === "function") {
-    handleBlurSave(`Fisioterapia: Registrou Aspiração Traqueal às ${modalAspiracaoFisio.horario}`);
-  }
-
-  // Fecha o modal
-  setModalAspiracaoFisio(prev => ({ ...prev, isOpen: false }));
-};
 
   const salvarVNI = () => {
   let paramText = "";

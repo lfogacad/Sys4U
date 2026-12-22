@@ -1614,25 +1614,27 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
       const pendente = savePendenteRef.current;
       savePendenteRef.current = null;
       if (pendente) {
-        // 🛡️ SEGURANÇA: só reaproveita patientsRef.current se ele for DO MESMO paciente.
-        // Antes, `patientsRef.current[activeTab]` devolvia o paciente da aba ativa,
-        // que pode ser outro leito — e o payload cruzado gravava no documento errado.
         const idPendente = pendente.updatedPatient?.id;
         const refAtual = (patientsRef.current || []).find(
           (p) => p && p.id === idPendente
         );
-        // 🛡️ O PENDENTE MANDA: ele foi enfileirado DEPOIS e carrega a intenção mais
-        // recente. O ref só preenche chaves de topo que o pendente não trouxe.
-        // Antes, comparar JSON.stringify().length escolhia o ref por ser "maior"
-        // e descartava o payload novo — o mapa ventilatório e a gasometria sumiam.
+        // O PENDENTE MANDA: foi enfileirado DEPOIS e carrega a intenção mais
+        // recente. O ref só completa o que o pendente não trouxe.
         const payloadAtualizado = refAtual
-          ? { ...JSON.parse(JSON.stringify(refAtual)), ...JSON.parse(JSON.stringify(pendente.updatedPatient)) }
+          ? {
+              ...JSON.parse(JSON.stringify(refAtual)),
+              ...JSON.parse(JSON.stringify(pendente.updatedPatient)),
+            }
           : pendente.updatedPatient;
+
+        // ⚠️ `usarRef` foi eliminado nesta versão — qualquer referência a ele
+        // aqui derrubava o finally com ReferenceError e o pendente era perdido.
         console.log("[SAVE-PENDENTE]", {
           idPendente,
-          origem: usarRef ? "patientsRef (mesmo id)" : "payload original",
-          logMsg: pendente.logMsg
+          origem: refAtual ? "merge ref + pendente" : "payload original",
+          logMsg: pendente.logMsg,
         });
+
         save(payloadAtualizado, pendente.logMsg);
       }
     }
