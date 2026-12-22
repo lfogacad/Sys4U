@@ -7804,6 +7804,7 @@ const userRole = userProfile?.role || userProfile?.perfil;
                   {activeTab !== null && viewMode === "physio" && (
                     <PhysioDashboard
                       currentPatient={currentPatient}
+                      userProfile={userProfile}
                       isEditable={isEditable}
                       uniqueGasoCols={uniqueGasoCols}
                       patients={patients}

@@ -11,7 +11,7 @@ import { ModalPortal } from '../../components/ModuloUTI';
 import { collection, query, where, getDocs, doc, updateDoc, deleteField } from 'firebase/firestore';
 import { db } from '../../config/firebase';
 
-const PhysioDashboard = ({ currentPatient, isEditable, uniqueGasoCols, patients, activeTab, setPatients, save, handlePhysioAdmission, handleViewPhysioAdmission, clearDate, updateP, updateNested, handleBlurSave, setShowVmFlowsheet, handleSuporteChange, toggleArrayItem, calculateExchangeDate, isDeviceExpired, handlePrintGasometria, handleGeneratePhysioEvo, getTempoVMText, isOverviewEditable, localEditRef }) => {
+const PhysioDashboard = ({ currentPatient, userProfile, isEditable, uniqueGasoCols, patients, activeTab, setPatients, save, handlePhysioAdmission, handleViewPhysioAdmission, clearDate, updateP, updateNested, handleBlurSave, setShowVmFlowsheet, handleSuporteChange, toggleArrayItem, calculateExchangeDate, isDeviceExpired, handlePrintGasometria, handleGeneratePhysioEvo, getTempoVMText, isOverviewEditable, localEditRef }) => {
   
   // 🔥 NOVO: Estado para controlar as sub-abas da Fisioterapia
   const [activePhysioTab, setActivePhysioTab] = useState('suporte');
@@ -678,11 +678,14 @@ const handleFluxoO2Change = (novoFluxo, suporteAtual) => {
       : [];
 
     // União por id: não perde procedimento registrado por outra aba/aparelho.
-    const mapa = new Map();
+    // ⚠️ Não usar `new Map()` aqui: o lucide-react exporta um ÍCONE chamado `Map`,
+    // que neste arquivo sombreia o Map nativo e causa "Map is not a constructor".
+    // Um objeto simples resolve e não depende de nomes globais.
+    const porId = {};
     [...listaAtual, novoRegistro].forEach((p) => {
-      if (p && p.id) mapa.set(p.id, p);
+      if (p && p.id) porId[p.id] = p;
     });
-    const atualizado = [...mapa.values()].sort((a, b) =>
+    const atualizado = Object.values(porId).sort((a, b) =>
       String(a.data || '').localeCompare(String(b.data || ''))
     );
 
