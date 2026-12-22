@@ -201,14 +201,31 @@ const resumoEnteral = (nutri) => {
           )}
         </div>
 
-        <div className="grid md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-100">
-          <div><span className="text-xs font-bold text-gray-400 block uppercase">Diagnóstico Principal</span> <span className="font-medium text-slate-700">{currentPatient.diagnostico || "-"}</span></div>
-          <div><span className="text-xs font-bold text-gray-400 block uppercase">Procedência</span> <span className="font-medium text-slate-700">{currentPatient.procedencia || "-"}</span></div>
+        {/* PROCEDÊNCIA — campo exclusivo */}
+        <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
+          <span className="text-xs font-bold text-gray-400 block uppercase">Procedência</span>
+          <p className="font-medium text-slate-700 whitespace-pre-line break-words">
+            {currentPatient.procedencia || "-"}
+          </p>
         </div>
+
+        {/* DIAGNÓSTICOS — 2 colunas no PC, empilhados no celular */}
         <div className="p-4 bg-slate-50 rounded-xl border border-slate-100 mt-4">
-          <h4 className="text-xs font-bold text-slate-400 uppercase mb-2">Comorbidades / HPP</h4>
-          <p className="text-sm">{currentPatient.comorbidades || "Nenhuma registrada."}</p>
-          <div className="flex gap-4 mt-2 text-xs font-bold text-slate-500 border-t pt-2 border-slate-200">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <span className="text-xs font-bold text-gray-400 block uppercase">Diagnóstico Principal</span>
+              <p className="font-medium text-slate-700 whitespace-pre-line break-words">
+                {currentPatient.diagnostico || "-"}
+              </p>
+            </div>
+            <div>
+              <span className="text-xs font-bold text-gray-400 block uppercase">Comorbidades / HPP</span>
+              <p className="text-sm text-slate-700 whitespace-pre-line break-words">
+                {currentPatient.comorbidades || "Nenhuma registrada."}
+              </p>
+            </div>
+          </div>
+          <div className="flex gap-4 mt-3 pt-2 text-xs font-bold text-slate-500 border-t border-slate-200">
             <span>Internação: {typeof getDaysD1 === 'function' ? getDaysD1(currentPatient.dataInternacao) : "-"}</span>
             <span className="text-cyan-700">Tempo de VM: {typeof getTempoVMText === 'function' ? getTempoVMText(currentPatient) : "-"}</span>
           </div>
