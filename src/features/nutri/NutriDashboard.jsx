@@ -51,43 +51,38 @@ const NutriDashboard = ({
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
 
-  // Salva o snapshot atual das métricas no histórico do paciente
-  const salvarMetricasNutricionais = async () => {
-    const p = patients[activeTab];
-    if (!p || !p.nome) {
-      alert("Não há paciente ativo neste leito.");
-      return;
-    }
-
-    const nutri = p.nutri || {};
-    const deriv = typeof calcularNutricaoDerivada === "function"
-      ? calcularNutricaoDerivada(nutri, p)
-      : {};
+  // Monta o snapshot antropométrico a partir de um objeto `nutri`.
+  // Função PURA (não toca em estado): usada pelo botão "Salvar Métricas" e
+  // pela finalização da admissão de nutrição.
+  // Retorna null quando não há nenhuma medida preenchida.
+  const montarSnapshotMetricas = (nutri, paciente, derivPre = null) => {
+    const n = nutri || {};
+    const deriv = derivPre || (
+      typeof calcularNutricaoDerivada === "function"
+        ? calcularNutricaoDerivada(n, paciente)
+        : {}
+    );
 
     const temAlgumDado = [
-      nutri.peso, nutri.altura, nutri.circBraco, nutri.circPanturrilha,
-      nutri.pct, nutri.alturaJoelho
+      n.peso, n.altura, n.circBraco, n.circPanturrilha, n.pct, n.alturaJoelho
     ].some((v) => String(v ?? "").trim() !== "");
 
-    if (!temAlgumDado) {
-      alert("Preencha ao menos uma medida antropométrica antes de salvar.");
-      return;
-    }
+    if (!temAlgumDado) return null;
 
-    const snapshot = {
+    return {
       id: `metrica_${Date.now()}`,
       data: dataLocalISO(),
       registradoEm: new Date().toISOString(),
-      peso: nutri.peso || "",
-      tipoMedicaoPeso: nutri.tipoMedicaoPeso || "",
-      altura: nutri.altura || "",
-      tipoMedicaoAltura: nutri.tipoMedicaoAltura || "",
-      alturaJoelho: nutri.alturaJoelho || "",
-      circBraco: nutri.circBraco || "",
-      circPanturrilha: nutri.circPanturrilha || "",
-      pct: nutri.pct || "",
-      imc: deriv.imc ?? nutri.imc ?? null,
-      classificacaoIMC: deriv.classificacaoIMC || nutri.classificacaoIMC || "",
+      peso: n.peso || "",
+      tipoMedicaoPeso: n.tipoMedicaoPeso || "",
+      altura: n.altura || "",
+      tipoMedicaoAltura: n.tipoMedicaoAltura || "",
+      alturaJoelho: n.alturaJoelho || "",
+      circBraco: n.circBraco || "",
+      circPanturrilha: n.circPanturrilha || "",
+      pct: n.pct || "",
+      imc: deriv.imc ?? n.imc ?? null,
+      classificacaoIMC: deriv.classificacaoIMC || n.classificacaoIMC || "",
       cmb: deriv.cmb ?? null,
       amb: deriv.amb ?? null,
       adequacaoPCT: deriv.adequacaoPCT ?? null,
@@ -97,63 +92,115 @@ const NutriDashboard = ({
       classificacaoCMB: deriv.classificacaoCMB || "",
       classificacaoAMB: deriv.classificacaoAMB || "",
       classificacaoSarcopenia: deriv.classificacaoSarcopenia || "",
-      nrsEscore: deriv.nrsEscore ?? nutri.nrsEscore ?? null,
-      nrsClassificacao: deriv.nrsClassificacao || nutri.nrsClassificacao || "",
-      amputacoes: Array.isArray(nutri.amputacoes) ? [...nutri.amputacoes] : []
+      nrsEscore: deriv.nrsEscore ?? n.nrsEscore ?? null,
+      nrsClassificacao: deriv.nrsClassificacao || n.nrsClassificacao || "",
+      amputacoes: Array.isArray(n.amputacoes) ? [...n.amputacoes] : []
     };
+  };
 
-    // Lista atual do histórico (local) — para substituição do mesmo dia
+  // Salva o snapshot atual das métricas no histórico do paciente.
+  // Aceita opções para ser reaproveitada pela admissão de nutrição:
+  //   pacienteBase        → objeto já montado (evita ler estado defasado)
+  //   derivado            → resultado de calcularNutricaoDerivada já calculado
+  //   silencioso          → não mostra alert de sucesso
+  //   semConfirmacao      → substitui o registro do mesmo dia sem perguntar
+  //   pularGravacaoDireta → quem grava é o save() do chamador (uma escrita só)
+  const salvarMetricasNutricionais = async (opcoes = {}) => {
+    // Blindagem: <button onClick={salvarMetricasNutricionais}> passa o
+    // SyntheticEvent como 1º argumento. Só tratamos objeto "de verdade".
+    const o = opcoes && typeof opcoes === "object" && !opcoes.nativeEvent ? opcoes : {};
+
+    const p = o.pacienteBase
+      || (typeof patientsRef !== "undefined" && patientsRef?.current?.[activeTab])
+      || patients[activeTab];
+
+    const derivado = o.derivado || null;
+    const silencioso = o.silencioso === true;
+    const semConfirmacao = o.semConfirmacao === true;
+    const pularGravacaoDireta = o.pularGravacaoDireta === true;
+
+    if (!p || !p.nome) {
+      if (!silencioso) alert("Não há paciente ativo neste leito.");
+      return null;
+    }
+
+    const nutri = p.nutri || {};
+    const snapshot = montarSnapshotMetricas(nutri, p, derivado);
+    if (!snapshot) {
+      if (!silencioso) alert("Preencha ao menos uma medida antropométrica antes de salvar.");
+      return null;
+    }
+
     const historicoAtual = Array.isArray(nutri.historico_metricas) ? [...nutri.historico_metricas] : [];
     const idxMesmoDia = historicoAtual.findIndex((m) => m && m.data === snapshot.data);
+
     if (idxMesmoDia >= 0) {
-      const confirmar = window.confirm(
-        `Já existe um registro de métricas em ${snapshot.data.split("-").reverse().join("-")}.\n\nDeseja substituí-lo pelos valores atuais?`
-      );
-      if (!confirmar) return;
-      historicoAtual[idxMesmoDia] = snapshot;
+      if (!semConfirmacao) {
+        const confirmar = window.confirm(
+          `Já existe um registro de métricas em ${snapshot.data.split("-").reverse().join("-")}.\n\nDeseja substituí-lo pelos valores atuais?`
+        );
+        if (!confirmar) return null;
+      }
+      // Preserva o ID do registro existente: o save() une o histórico POR ID,
+      // e trocar o id faria o mesmo dia aparecer duplicado no Firestore.
+      historicoAtual[idxMesmoDia] = {
+        ...snapshot,
+        id: historicoAtual[idxMesmoDia].id || snapshot.id
+      };
     } else {
       historicoAtual.push(snapshot);
     }
     historicoAtual.sort((a, b) => String(a.data).localeCompare(String(b.data)));
 
-    // 1) Atualiza o estado local imediatamente (UI responde na hora)
-    const up = patients.map((item, i) =>
-      i === activeTab
-        ? { ...item, nutri: { ...(item.nutri || {}), historico_metricas: historicoAtual } }
-        : item
-    );
-    setPatients(up);
+    const pacienteAtualizado = {
+      ...p,
+      nutri: { ...(p.nutri || {}), historico_metricas: historicoAtual }
+    };
+
+    // 1) Estado local + ref (UI responde na hora)
+    setPatients(prev => {
+      const novos = Array.isArray(prev) ? [...prev] : prev;
+      novos[activeTab] = pacienteAtualizado;
+      return novos;
+    });
     if (typeof patientsRef !== "undefined" && patientsRef?.current) {
-      patientsRef.current[activeTab] = up[activeTab];
+      patientsRef.current[activeTab] = pacienteAtualizado;
     }
 
-    // 2) Grava DIRETO no Firestore, sem passar pela fila do save().
-    //    updateDoc com notação de ponto garante que apenas este campo é tocado —
-    //    nada mais do documento é sobrescrito.
-    try {
-      const idBruto = p.id !== undefined ? p.id : p.leito;
-      const apenasNumero = String(idBruto).replace(/bed_/g, "");
-      const docId = `bed_${apenasNumero === "0" ? "1" : apenasNumero}`;
+    // 2) Gravação direta — caminho do botão. Na admissão é pulada, porque o
+    //    save() do fluxo de admissão já grava este mesmo objeto.
+    if (!pularGravacaoDireta) {
+      try {
+        const idBruto = p.id !== undefined ? p.id : p.leito;
+        const apenasNumero = String(idBruto).replace(/bed_/g, "");
+        const docId = `bed_${apenasNumero === "0" ? "1" : apenasNumero}`;
 
-      await updateDoc(doc(db, "leitos_uti", docId), {
-        "nutri.historico_metricas": historicoAtual,
-        "nutri.admitido": true
-      });
+        await updateDoc(doc(db, "leitos_uti", docId), {
+          "nutri.historico_metricas": historicoAtual,
+          "nutri.admitido": true
+        });
 
-      if (typeof registrarLogAuditoria === "function") {
-        registrarLogAuditoria(
-          "NUTRIÇÃO: MÉTRICAS SALVAS",
-          `Snapshot antropométrico registrado em ${snapshot.data.split("-").reverse().join("-")}`,
-          `Leito ${activeTab + 1}`,
-          p.nome
-        );
+        if (typeof registrarLogAuditoria === "function") {
+          registrarLogAuditoria(
+            "NUTRIÇÃO: MÉTRICAS SALVAS",
+            `Snapshot antropométrico registrado em ${snapshot.data.split("-").reverse().join("-")}`,
+            `Leito ${activeTab + 1}`,
+            p.nome
+          );
+        }
+
+        if (!silencioso) {
+          alert(`✅ Métricas salvas em ${snapshot.data.split("-").reverse().join("-")}.`);
+        }
+      } catch (err) {
+        console.error("[MÉTRICAS] Falha ao gravar no Firestore:", err);
+        if (!silencioso) {
+          alert("Erro ao gravar as métricas na nuvem. Verifique a conexão e tente novamente.");
+        }
       }
-
-      alert(`✅ Métricas salvas em ${snapshot.data.split("-").reverse().join("-")}.`);
-    } catch (err) {
-      console.error("[MÉTRICAS] Falha ao gravar no Firestore:", err);
-      alert("Erro ao gravar as métricas na nuvem. Verifique a conexão e tente novamente.");
     }
+
+    return { snapshot, historicoAtual, pacienteAtualizado };
   };
 
 

@@ -4350,7 +4350,7 @@ ${conduta}
   };
 
   // --- 3. FINALIZAR ADMISSÃO DA NUTRIÇÃO (O Cofre Blindado) ---
-  const handleFinalizeNutriAdmission = () => {
+  const handleFinalizeNutriAdmission = async () => {
     if (!nutriAdmissionData.peso || String(nutriAdmissionData.peso).trim() === "") {
       return alert("⚠️ O Peso Atual é OBRIGATÓRIO.\nSem esta informação, é impossível traçar as metas calóricas e proteicas do paciente na UTI.");
     }
@@ -4414,20 +4414,37 @@ ${conduta}
       r.etnia = nutriAdmissionData.etnia;
     }
 
-    // 1) Ref síncrono
-    patientsRef.current[activeTab] = r;
+    // 1) Snapshot das métricas do momento da admissão — mesma função do botão
+    //    "Salvar Métricas", operando sobre o objeto que vai ser salvo.
+    //    Não grava sozinha: quem grava é o save() do passo 4 (uma escrita só).
+    let pacienteFinal = r;
+    if (typeof salvarMetricasNutricionais === "function") {
+      const res = await salvarMetricasNutricionais({
+        pacienteBase: r,
+        derivado: deriv,
+        silencioso: true,
+        semConfirmacao: true,
+        pularGravacaoDireta: true
+      });
+      if (res?.pacienteAtualizado) pacienteFinal = res.pacienteAtualizado;
+    } else {
+      console.warn("[NUTRI] salvarMetricasNutricionais indisponível — admissão salva SEM snapshot de métricas.");
+    }
 
-    // 2) Estado (partindo do base, nunca do prev)
+    // 2) Ref síncrono
+    patientsRef.current[activeTab] = pacienteFinal;
+
+    // 3) Estado
     setPatients(prev => {
       const novos = [...prev];
-      novos[activeTab] = r;
-      patientsRef.current[activeTab] = r;
+      novos[activeTab] = pacienteFinal;
+      patientsRef.current[activeTab] = pacienteFinal;
       return novos;
     });
 
-    // 3) Grava UMA vez — com o admitido:true já presente no ref
+    // 4) Grava UMA vez — já com `admitido:true` e o snapshot no mesmo payload
     if (typeof save === "function") {
-      save(r, `Nutrição: Admissão Finalizada (Peso: ${nutriAdmissionData.peso}kg | Risco: ${deriv.nrsClassificacao || "N/A"})`);
+      save(pacienteFinal, `Nutrição: Admissão Finalizada (Peso: ${nutriAdmissionData.peso}kg | Risco: ${deriv.nrsClassificacao || "N/A"})`);
     }
 
     setShowNutriAdmissionModal(false);
