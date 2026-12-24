@@ -7,6 +7,26 @@ const LOGIN_KEY = 'sys4u_login_at';
 // Chave de controle do aviso de 5 min (evita reabrir o alerta em loop)
 const WARNED_KEY = 'sys4u_warned_3h';
 
+// ── Memória de MÓDULO (não vai para o localStorage) ──────────────
+// Serve para não deslogar o usuário na corrida em que o onAuthStateChanged
+// dispara ANTES do markLogin(). Como não é persistida, ao reabrir o app
+// (página nova) o valor é 0 — e a checagem de sessão vencida roda na hora.
+let ultimoLoginEm = 0;
+let loginEmAndamentoAte = 0;
+const JANELA_LOGIN_MS = 15000;
+
+// Chamar no INÍCIO do handleLogin, antes do signInWithEmailAndPassword.
+export const marcarLoginIniciado = () => {
+  loginEmAndamentoAte = Date.now() + JANELA_LOGIN_MS;
+};
+
+const emFluxoDeLogin = () => {
+  const agora = Date.now();
+  if (loginEmAndamentoAte && agora < loginEmAndamentoAte) return true;
+  if (ultimoLoginEm && agora - ultimoLoginEm < JANELA_LOGIN_MS) return true;
+  return false;
+};
+
 // Atualiza o "último momento de atividade"
 export const touchActivity = () => {
   try {
@@ -21,6 +41,8 @@ export const markLogin = () => {
     localStorage.setItem(LOGIN_KEY, String(agora));
     localStorage.setItem(STORAGE_KEY, String(agora));
     localStorage.removeItem(WARNED_KEY);
+    ultimoLoginEm = agora;
+    loginEmAndamentoAte = 0;
   } catch (e) { /* ignora */ }
 };
 
@@ -31,6 +53,10 @@ export const clearSession = () => {
     localStorage.removeItem(LOGIN_KEY);
     localStorage.removeItem(WARNED_KEY);
   } catch (e) { /* ignora */ }
+  // Reseta a janela de login em memória. Sem isto, um login NEGADO (catraca)
+  // deixaria emFluxoDeLogin() verdadeiro por até 15s e suprimiria a checagem
+  // imediata de um próximo login legítimo.
+  loginEmAndamentoAte = 0;
 };
 
 // Retorna true se a sessão está expirada por inatividade.
@@ -193,7 +219,15 @@ const useIdleLogout = (
     events.forEach(ev =>
       window.addEventListener(ev, resetTimer, { passive: true })
     );
-    resetTimer();
+    // 🚨 CHECAGEM IMEDIATA NA MONTAGEM (substitui a carência de 5s).
+    // Roda ANTES do resetTimer(): resetTimer() chama touchActivity(), que
+    // gravaria "atividade agora" e mascararia a sessão já vencida — era
+    // por isso que ao reabrir o app só o limite absoluto deslogava.
+    // Só é pulada quando há um login acontecendo NESTA página.
+    if (!emFluxoDeLogin()) verificar();
+
+    // Se a sessão estava vencida, o timer de inatividade não é rearmado.
+    if (!disparadoRef.current) resetTimer();
 
     // ---------- retorno ao app (crucial no mobile) ----------
     const aoVoltar = () => {
@@ -219,16 +253,6 @@ const useIdleLogout = (
       verificar();   // sem a guarda de visibilityState
     }, checkIntervalMs);
 
-    // 🚨 CARÊNCIA DE MONTAGEM — NÃO deslogar imediatamente após o login.
-    // Na montagem inicial (logo após signInWithEmailAndPassword), o localStorage
-    // pode conter o sys4u_login_at de uma sessão ANTERIOR já expirada. Se
-    // verificar() rodar neste instante, o usuário é deslogado antes de o
-    // markLogin() do handleLogin gravar o timestamp novo. 5s de carência
-    // eliminam essa corrida sem afetar a expiração real (3h de sessão).
-    let verificacaoInicialTimer = setTimeout(() => {
-      verificar();
-    }, 5000);
-
     return () => {
       events.forEach(ev => window.removeEventListener(ev, resetTimer));
       document.removeEventListener('visibilitychange', aoVoltar);
@@ -236,7 +260,6 @@ const useIdleLogout = (
       window.removeEventListener('pageshow', aoPageshow);
       if (idleTimer) clearTimeout(idleTimer);
       clearInterval(intervalo);
-      if (verificacaoInicialTimer) clearTimeout(verificacaoInicialTimer);   // ← ADICIONE ESTA LINHA
     };
   }, [enabled, timeoutMs, checkIntervalMs, absoluteTimeoutMs, warnBeforeMs]);
 };

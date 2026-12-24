@@ -18,7 +18,7 @@ import TrocaSenhaObrigatoria from "./components/TrocaSenhaObrigatoria";
 import SeletorUnidade from "./components/SeletorUnidade";
 import ModuloRecepcao from "./components/ModuloRecepcao";
 import GestorDashboard from './components/GestorDashboard';
-import useIdleLogout, { clearSession, isSessionExpired, renovarSessaoAbsoluta, msRestantesAbsoluto, markLogin, getLoginAt } from './hooks/useIdleLogout';
+import useIdleLogout, { clearSession, isSessionExpired, renovarSessaoAbsoluta, msRestantesAbsoluto, markLogin, getLoginAt, marcarLoginIniciado } from './hooks/useIdleLogout';
 import NatalOverlay from './components/Natal/NatalOverlay';
 import { natalLigado } from './utils/natal';
 
@@ -99,6 +99,11 @@ const AppRouter = () => {
 // =========================================================================
   const handleLogin = async (e) => {
     e.preventDefault();
+    // 🚨 Abre a janela de 15s ANTES do signIn. O onAuthStateChanged dispara
+    // quando o signIn resolve — antes da linha do markLogin() abaixo. Sem
+    // esta marca, o useIdleLogout (checagem imediata na montagem) leria o
+    // login_at da sessão anterior e deslogaria o usuário recém-logado.
+    marcarLoginIniciado();
     setIsLoading(true);
     setAuthError(null);
 
@@ -107,11 +112,10 @@ const AppRouter = () => {
       const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
       const user = userCredential.user;
 
-      // 🚨 REGISTRA A SESSÃO AGORA — antes de qualquer verificação de expiração.
-      // O onAuthStateChanged dispara NESTE instante e o useIdleLogout roda o
-      // verificar() na montagem. Se o sys4u_login_at antigo (de uma sessão já
-      // expirada) ainda estiver no localStorage, o hook deslogaria o usuário
-      // imediatamente. markLogin() aqui zera o relógio de 3h antes disso.
+    // 🚨 Abre a janela de 15s ANTES do signIn. O onAuthStateChanged dispara
+    // quando o signIn resolve — antes da linha do markLogin() abaixo. Sem
+    // esta marca, o useIdleLogout (checagem imediata na montagem) leria o
+    // login_at da sessão anterior e deslogaria o usuário recém-logado.
       markLogin();
 
       // Passo 2: Busca a identidade oficial na coleção 'usuarios'
