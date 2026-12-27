@@ -415,6 +415,10 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
   const atbSaveTimerRef = useRef(null);
   const saveEmVooRef = useRef(false);
   const savePendenteRef = useRef(null);
+  // Leito ativo em ref — o listener do snapshot (deps [db]) precisa saber
+  // qual leito está sendo digitado sem depender do closure defasado.
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
 
   const neuroSaveTimeoutRef = useRef(null);
 
@@ -993,15 +997,26 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
       const ACEITAR_CACHE_LOCAL = false;
 
       // 3) Pacientes
+      // 🎯 E — só os leitos que MUDARAM neste snapshot são reescritos.
+      // Antes, cada snapshot reconstruía os 11 leitos a partir do servidor:
+      // a alteração feita por outro servidor em OUTRO leito reescrevia este
+      // e apagava a célula que estava sendo digitada (ainda sem blur).
+      const indicesAlterados = new Set();
+      const indicesRemovidos = new Set();
+      snapshot.docChanges().forEach(ch => {
+        const i = indiceDoLeito(ch.doc.id);
+        if (i === null) return;
+        if (ch.type === "removed") indicesRemovidos.add(i);
+        else indicesAlterados.add(i);
+      });
+
       setPatients(prev => {
         const estadoVazio = prev.every(p => !p?.nome);
 
-        // 🚫 Cache do IndexedDB: o primeiro snapshot não vem do servidor.
         if (!ACEITAR_CACHE_LOCAL && snapshot.metadata?.fromCache && !isEcoDoProprioWrite && !estadoVazio) {
           return prev;
         }
 
-        // 🛡️ Snapshot vazio não apaga leitos já carregados
         if (firestoreBeds.length === 0) {
           if (prev.length > 0 && !estadoVazio) {
             console.warn("[SYS4U] Snapshot vazio ignorado — mantendo estado local");
@@ -1009,33 +1024,44 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
           return prev;
         }
 
-        // 🔢 Cada leito vai para a POSIÇÃO DO SEU ÍNDICE, não para a posição
-        // no array. Antes era firestoreBeds.map(), então um documento faltando
-        // deslocava todos os leitos seguintes e a comparação com `prev[i]`
-        // passava a cruzar leitos diferentes.
         const total = Math.max(prev.length, 11, ...firestoreBeds.map(b => {
           const i = indiceDoLeito(b._docId);
           return i === null ? 0 : i + 1;
         }));
-        const updatedPatients = Array.from({ length: total }, (_, i) => defaultPatient(i));
+
+        // Base = estado atual. Nada é reconstruído do zero.
+        const updatedPatients = Array.from({ length: total }, (_, i) =>
+          prev[i] ? prev[i] : defaultPatient(i)
+        );
+
+        // Meu leito fica protegido enquanto EU digito (ou enquanto meu próprio
+        // write está em voo). Os outros leitos continuam atualizando.
+        const indiceEmEdicao =
+          (localEditRef.current || isEcoDoProprioWrite) ? activeTabRef.current : -1;
 
         firestoreBeds.forEach(bedData => {
           const i = indiceDoLeito(bedData._docId);
-          if (i === null || i < 0) return;          // documento de config, não é leito
+          if (i === null || i < 0) return;
+          if (!estadoVazio && !indicesAlterados.has(i)) return;   // não mudou → preserva
+          if (i === indiceEmEdicao) return;                        // estou digitando nele
           const { _docId, ...dados } = bedData;
           const semear = mergePatientData(defaultPatient(i), dados);
           updatedPatients[i] = {
             ...syncLabsFromHistory(semear),
-            id: _docId,                              // "bed_3" — mesma fonte do bindPatientToBed
-            altaEm: dados.altaEm || null,            // estabiliza o tipo: null, nunca undefined
+            id: _docId,
+            altaEm: dados.altaEm || null,
             altaDesfecho: dados.altaDesfecho || null,
             ultimoPaciente: dados.ultimoPaciente || null,
           };
         });
 
-        // 🪦 Aplica SÓ as altas sobre um estado que não pode ser substituído.
-        // Uma alta é autoritativa: passa por cima da trava de edição, mas
-        // apenas no leito afetado.
+        // Documento apagado no servidor → leito volta a ficar vazio
+        indicesRemovidos.forEach(i => {
+          if (i < 0 || i === indiceEmEdicao) return;
+          updatedPatients[i] = defaultPatient(i);
+        });
+
+        // 🪦 Altas são autoritativas: passam por cima da trava de edição.
         const aplicarTombstones = (base) => {
           if (altaPorIndice.size === 0) return base;
           const copia = [...base];
@@ -1048,12 +1074,6 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
           return copia;
         };
 
-        if (!estadoVazio) {
-          if (localEditRef.current) return aplicarTombstones(prev);
-          if (isEcoDoProprioWrite) return aplicarTombstones(prev);
-        }
-
-        // 🛡️ Snapshot sem nenhum paciente, com pacientes locais → preserva o local
         const snapshotTemPaciente = updatedPatients.some(p => p?.nome);
         const localTemPaciente = prev.some(p => p?.nome);
         if (!snapshotTemPaciente && localTemPaciente) {
@@ -1061,10 +1081,9 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
           return prev;
         }
 
-        // 🛡️ Preserva leito ocupado localmente que o snapshot ainda não refletiu —
-        // MAS NUNCA quando o servidor carimbou alta. Era essa linha, sem prazo,
-        // que fazia o paciente "voltar" em qualquer máquina com estado defasado.
-        return updatedPatients.map((novo, i) => {
+        // Preserva leito ocupado localmente que o snapshot ainda não refletiu —
+        // mas NUNCA quando o servidor carimbou alta.
+        return aplicarTombstones(updatedPatients.map((novo, i) => {
           const local = prev[i];
           const localOcupado = local?.nome && String(local.nome).trim() !== "";
           const novoVazio = !novo?.nome || String(novo.nome).trim() === "";
@@ -1073,7 +1092,7 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
             return local;
           }
           return novo;
-        });
+        }));
       });
     }, (error) => {
       console.error("Erro ao sincronizar leitos_uti:", error);
@@ -5981,10 +6000,10 @@ const generateNursingAI_Evolution = async (intercorrencias, condutas, cuidadosEn
     }
   };
 
-    // 2. Imprimir Balanço Hídrico
-    const handlePrintBH = () => {
-      window.print();
-    };
+  // 2. Imprimir Balanço Hídrico
+  const handlePrintBH = () => {
+    window.print();
+  };
 
   const resetPhysio = () => {
     if (

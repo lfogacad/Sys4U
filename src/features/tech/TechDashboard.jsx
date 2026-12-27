@@ -977,21 +977,23 @@ const salvarFralda = () => {
 
   const handleValidatedChange = (hour, category, item, e) => {
     let val = e.target.value;
-    if (val === "") { updateBH(hour, category, item, val); return; }
-    
+    if (val === "") {
+      updateBH(hour, category, item, val);
+      registrarRascunho(category, hour, item, "");
+      return;
+    }
+
     const limits = getLimits(category, item);
     if (limits) {
-      // Exceção: Se for HGT, pula a trava que bloqueia letras
       if (item !== "HGT (mg/dL)" && item !== "Diurese") {
         if (!/^-?\d*[.,]?\d*$/.test(val)) return;
       }
-      
-      // Mantém a trava de valor máximo apenas se o que foi digitado for um número
       const numVal = parseFloat(val.replace(',', '.'));
-      if (!isNaN(numVal) && numVal > limits.max) return; 
+      if (!isNaN(numVal) && numVal > limits.max) return;
     }
-    
+
     updateBH(hour, category, item, val);
+    registrarRascunho(category, hour, item, val);
   };
 
   //  ALERTA DE BEXIGOMA  //
@@ -1036,7 +1038,6 @@ const salvarFralda = () => {
   const checkMinLimitOnBlur = (hour, category, item, e) => {
     let val = e.target.value;
 
-    // Célula vazia: persiste o apagamento SÓ na célula
     if (val === "") {
       updateBH(hour, category, item, "");
       saveBHCell(category, hour, item, "");
@@ -1050,16 +1051,16 @@ const salvarFralda = () => {
         alert(`ATENÇÃO de SEGURANÇA:\n\nO valor inserido em ${item} é inferior ao mínimo permitido (${limits.min}).\nO dado foi removido para evitar erros no Prontuário.`);
         updateBH(hour, category, item, "");
         saveBHCell(category, hour, item, "");
+        limparRascunho(category, hour, item);   // ← descarta o valor inválido
         return;
       }
     }
 
-    // Caso normal: salva SOMENTE a célula (nunca o paciente inteiro)
     if (typeof saveBHCell === 'function') {
       saveBHCell(category, hour, item, val);
     } else {
       console.warn("[saveBHCell] não recebida no TechDashboard — célula não persistida");
-      localEditRef.current = false; // evita tela presa em modo edição
+      localEditRef.current = false;
     }
   };
 
@@ -1316,6 +1317,95 @@ const salvarFralda = () => {
     const nextInput = document.querySelector(`input[data-grid="${targetGrid}"][data-row="${nextRow}"][data-col="${nextCol}"]`);
     if (nextInput) { nextInput.focus(); setTimeout(() => nextInput.select(), 10); }
   };
+
+  // ── RASCUNHO LOCAL DAS CÉLULAS DO BH/SSVV (Opção A) ───────────────
+  // O input lê do rascunho enquanto o valor não foi confirmado pelo estado.
+  // Sem isso, o snapshot que reconstruía a tela apagava o número digitado
+  // antes do blur.
+  const [bhDraft, setBhDraft] = useState({});
+  const bhDraftRef = useRef(bhDraft);
+  bhDraftRef.current = bhDraft;
+  const saveBHCellRef = useRef(saveBHCell);
+  saveBHCellRef.current = saveBHCell;
+
+  const chaveCelula = (categoria, hora, item) =>
+    `${currentPatient?.id || currentPatient?.leito || "?"}|${selectedDate || displayedBH?.date || ""}|${categoria}|${hora}|${item || "-"}`;
+
+  const registrarRascunho = (categoria, hora, item, valor) => {
+    const k = chaveCelula(categoria, hora, item);
+    setBhDraft(prev => ({ ...prev, [k]: { valor, categoria, hora, item } }));
+  };
+
+  const limparRascunho = (categoria, hora, item) => {
+    const k = chaveCelula(categoria, hora, item);
+    setBhDraft(prev => {
+      if (!(k in prev)) return prev;
+      const next = { ...prev };
+      delete next[k];
+      return next;
+    });
+  };
+
+  // Valor que o input exibe: rascunho tem prioridade sobre o dado remoto.
+  const valorCelula = (categoria, hora, item, valorServidor) => {
+    const d = bhDraft[chaveCelula(categoria, hora, item)];
+    if (d === undefined) return valorServidor || "";
+    return d.valor;
+  };
+
+  // Grava tudo o que está pendente. Recebe o saveBHCell do render correto:
+  // no cleanup do efeito de troca de leito, é o closure ANTIGO (leito antigo).
+  const flushRascunhos = (fnSave) => {
+    const pend = bhDraftRef.current || {};
+    const chaves = Object.keys(pend);
+    if (chaves.length === 0) return;
+    chaves.forEach(k => {
+      const d = pend[k];
+      if (!d) return;
+      if (typeof updateBH === "function") updateBH(d.hora, d.categoria, d.item, d.valor);
+      if (typeof fnSave === "function") fnSave(d.categoria, d.hora, d.item, d.valor);
+    });
+    setBhDraft({});
+  };
+
+  // 1) Troca de leito/paciente ou de data → grava o pendente do leito ANTIGO
+  useEffect(() => {
+    return () => flushRascunhos(saveBHCell);
+  }, [currentPatient?.id, selectedDate]);
+
+  // 2) Celular em espera / troca de app / fechar aba
+  useEffect(() => {
+    const aoSair = () => {
+      if (document.visibilityState === "hidden") flushRascunhos(saveBHCellRef.current);
+    };
+    document.addEventListener("visibilitychange", aoSair);
+    window.addEventListener("pagehide", aoSair);
+    return () => {
+      document.removeEventListener("visibilitychange", aoSair);
+      window.removeEventListener("pagehide", aoSair);
+    };
+  }, []);
+
+  // 3) Descarta o rascunho quando o valor já está no estado (confirmado)
+  useEffect(() => {
+    if (Object.keys(bhDraft).length === 0) return;
+    setBhDraft(prev => {
+      let mudou = false;
+      const next = { ...prev };
+      Object.keys(prev).forEach(k => {
+        const d = prev[k];
+        if (!d) return;
+        const servidor = d.categoria === "irrigation"
+          ? displayedBH?.irrigation?.[d.hora]
+          : displayedBH?.[d.categoria]?.[d.hora]?.[d.item];
+        if (String(servidor ?? "") === String(d.valor ?? "")) {
+          delete next[k];
+          mudou = true;
+        }
+      });
+      return mudou ? next : prev;
+    });
+  }, [displayedBH, bhDraft]);
 
   if (!displayedBH) return <div className="p-8 text-center text-slate-500 font-bold">Carregando Balanço Hídrico...</div>;
 
@@ -1858,7 +1948,7 @@ const salvarFralda = () => {
                               type="text"
                               data-grid="gains" data-row={rowIndex} data-col={colIndex}
                               className={`w-full h-full text-center outline-none bg-transparent focus:bg-blue-50 p-0.5 print:hidden ${textClass}`}
-                              value={displayedBH.gains[h]?.[item] || ""}
+                              value={valorCelula("gains", h, item, displayedBH.gains[h]?.[item])}
                               onKeyDown={(e) => handleGridKeyDown(e, "gains", rowIndex, colIndex, currentGains.length - 1, numCols)}
                               onChange={(e) => handleValidatedChange(h, "gains", item, e)}
                               onBlur={(e) => {
@@ -1969,7 +2059,7 @@ const salvarFralda = () => {
                             type="text" 
                             data-grid="losses" data-row={rowIndex} data-col={colIndex}
                             className="w-full h-full text-center outline-none bg-transparent focus:bg-blue-50 p-0.5 print:hidden" 
-                            value={displayedBH.losses[h]?.[item] || ""} 
+                            value={valorCelula("losses", h, item, displayedBH.losses[h]?.[item])}
                             onKeyDown={(e) => handleGridKeyDown(e, "losses", rowIndex, colIndex, currentLosses.length - 1, numCols)}
                             onChange={(e) => handleValidatedChange(h, "losses", item, e)} 
                             onBlur={(e) => checkMinLimitOnBlur(h, "losses", item, e)} 
@@ -2016,9 +2106,12 @@ const salvarFralda = () => {
                         data-grid="irrig" data-row={0} data-col={colIndex}
                         className="w-full h-full text-center outline-none bg-transparent focus:bg-yellow-50 p-0.5 text-slate-400 print:hidden" 
                         placeholder="Vol" 
-                        value={displayedBH.irrigation?.[h] || ""} 
+                        value={valorCelula("irrigation", h, null, displayedBH.irrigation?.[h])}
                         onKeyDown={(e) => handleGridKeyDown(e, "irrig", 0, colIndex, 0, numCols)}
-                        onChange={(e) => updateBH(h, "irrigation", null, e.target.value)} 
+                        onChange={(e) => {
+                          updateBH(h, "irrigation", null, e.target.value);
+                          registrarRascunho("irrigation", h, null, e.target.value);
+                        }}
                         onBlur={(e) => saveBHCell("irrigation", h, null, e.target.value)}
                       />
                       <span className="hidden print:block text-center text-[8px] w-full text-black align-middle">{displayedBH.irrigation?.[h] || ""}</span>
@@ -2097,7 +2190,7 @@ const salvarFralda = () => {
                 <tr key={param} className="border-b last:border-0 hover:bg-slate-200 transition-colors group print:border-black">
                   <td className="p-2 text-left font-medium sticky left-0 bg-white group-hover:bg-slate-200 transition-colors border-r print:border-black print:text-black">{param}</td>
                   {BH_HOURS.map((h, colIndex) => {
-                    const val = displayedBH.vitals[h]?.[param] || "";
+                    const val = valorCelula("vitals", h, param, displayedBH.vitals[h]?.[param]);
                     const numVal = safeNumber(val);
                     let isRed = false;
                     if (val !== "") {
