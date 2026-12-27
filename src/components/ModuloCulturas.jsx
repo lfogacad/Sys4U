@@ -65,6 +65,28 @@ const ModuloCulturas = ({ currentPatient, updateNested, apiKey }) => {
     setModalResultado(null);
   };
 
+  // ==========================================
+  // MARCAR COMO AMOSTRA CONTAMINADA
+  // ==========================================
+  const marcarContaminada = (culturaId) => {
+    const atualizadas = culturas.map(c => {
+      if (c.id !== culturaId) return c;
+      return {
+        ...c,
+        status: 'Contaminada',
+        germe: '', qtdEspecies: 0, contagemUFC: 0, amostrasPositivas: 'unica',
+        testados: [], resistentes: [], mecanismoResistencia: [],
+        classificacaoMicrobiota: 'Contaminante',
+        relevanciaClinica: 'Amostra contaminada — crescimento sem valor clínico; avaliar nova coleta.',
+        analiseIA: 'Amostra contaminada informada manualmente. Repetir a coleta com técnica asséptica.',
+        dataResultado: dataResultadoSel || dataHojeISO(),
+        irasAssociada: c.irasAssociada || ''
+      };
+    });
+    updateNested("culturas", "lista", atualizadas);
+    setModalResultado(null);
+  };
+
   // Atualiza APENAS a data de resultado, sem mexer no status nem nos outros campos.
   const salvarDataResultado = (culturaId) => {
     const atualizadas = culturas.map(c => {
@@ -315,7 +337,7 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
         if (c.id === culturaId) {
           return {
             ...c,
-            status: resultadoIA.status,
+            status: resultadoIA.classificacaoMicrobiota === 'Contaminante' ? 'Contaminada' : resultadoIA.status,
             germe: resultadoIA.germe || "",
             qtdEspecies: Number(resultadoIA.qtdEspecies) || 1,
             contagemUFC: Number(resultadoIA.contagemUFC) || 0,
@@ -404,7 +426,7 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {culturasValidas.map((cultura) => (
           <div key={cultura.id} className="p-3 border rounded-lg bg-slate-50 relative overflow-hidden flex flex-col justify-between">
-            <div className={`absolute left-0 top-0 bottom-0 w-1 ${cultura.status === 'Positivo' ? 'bg-red-500' : cultura.status === 'Negativo' ? 'bg-emerald-500' : 'bg-amber-400'}`}></div>
+<div className={`absolute left-0 top-0 bottom-0 w-1 ${cultura.status === 'Positivo' ? 'bg-red-500' : cultura.status === 'Negativo' ? 'bg-emerald-500' : cultura.status === 'Contaminada' ? 'bg-slate-400' : 'bg-amber-400'}`}></div>
             <div className="pl-2">
               <div className="flex justify-between items-start mb-1">
                 <span className="text-xs font-black text-slate-700 uppercase">{cultura.tipo}</span>
@@ -436,6 +458,28 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
                 <div className="mt-2 flex flex-col gap-2">
                   <div className="text-xs font-bold text-emerald-600 flex items-center gap-1">
                     <CheckCircle size={14} /> Negativo ({cultura.dataResultado ? cultura.dataResultado.split('-').reverse().join('/') : 'N/D'})
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => abrirModalResultado(cultura, true)}
+                      className="text-[10px] bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-2 py-1 rounded flex items-center gap-1 transition-colors"
+                    >
+                      <Pencil size={11} /> Editar resultado
+                    </button>
+                    <button
+                      onClick={() => limparResultado(cultura.id)}
+                      className="text-[10px] bg-white border border-slate-300 hover:bg-slate-100 text-slate-600 font-bold px-2 py-1 rounded transition-colors"
+                    >
+                      Reabrir
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {cultura.status === "Contaminada" && (
+                <div className="mt-2 flex flex-col gap-2">
+                  <div className="text-xs font-bold text-slate-600 flex items-center gap-1">
+                    <AlertTriangle size={14} /> Amostra contaminada ({cultura.dataResultado ? cultura.dataResultado.split('-').reverse().join('/') : 'N/D'})
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -573,6 +617,34 @@ REGRA DE ISOLAMENTO: Retorne true se o germe for multirresistente (KPC, MRSA, VR
                       {modalResultado.editando && modalResultado.cultura.status === 'Negativo'
                         ? 'Já está Negativo — use Salvar para atualizar a data'
                         : 'Sem crescimento microbiano'}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  disabled={loadingId === modalResultado.cultura.id}
+                  onClick={() => {
+                    if (loadingId === modalResultado.cultura.id) return;
+                    if (modalResultado.editando && modalResultado.cultura.status === 'Contaminada') {
+                      return; // já está Contaminada — só use Salvar para atualizar a data
+                    }
+                    marcarContaminada(modalResultado.cultura.id);
+                  }}
+                  className={`w-full mb-3 p-4 rounded-xl border-2 transition-colors text-left flex items-center gap-3 ${
+                    loadingId === modalResultado.cultura.id
+                      ? 'border-slate-200 bg-slate-50 opacity-50 cursor-not-allowed'
+                      : modalResultado.editando && modalResultado.cultura.status === 'Contaminada'
+                        ? 'border-slate-400 bg-slate-100 cursor-default'
+                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 hover:border-slate-400'
+                  }`}
+                >
+                  <AlertTriangle size={24} className="text-slate-500 shrink-0" />
+                  <div>
+                    <p className="font-black text-slate-800 text-sm">Amostra contaminada</p>
+                    <p className="text-xs text-slate-600">
+                      {modalResultado.editando && modalResultado.cultura.status === 'Contaminada'
+                        ? 'Já está Contaminada — use Salvar para atualizar a data'
+                        : 'Crescimento por contaminação — não representa infecção'}
                     </p>
                   </div>
                 </button>

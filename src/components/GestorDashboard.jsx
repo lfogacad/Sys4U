@@ -9509,6 +9509,8 @@ const imprimirRelatorioGeladeira = () => {
                                 </div>
                               ) : cultura.status === "Negativo" ? (
                                 <span className="text-[10px] font-black bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded">NEGATIVO</span>
+                              ) : cultura.status === "Contaminada" ? (
+                                <span className="text-[10px] font-black bg-slate-200 text-slate-700 px-2 py-0.5 rounded">CONTAMINADA</span>
                               ) : (
                                 <span className="text-[10px] font-black bg-amber-100 text-amber-700 px-2 py-0.5 rounded">PENDENTE</span>
                               )}
