@@ -661,9 +661,15 @@ const resumoEnteral = (nutri) => {
               <div className="bg-slate-100 p-1 rounded font-bold text-slate-500">{typeof formatDateDDMM === 'function' ? formatDateDDMM(currentPatient.labs?.dayBefore?.date) : "-"}</div>
               
               {/* Renderização dos Exames */}
-              {["Hemoglobina", "Leucócitos", "Ureia", "Creatinina", "Na (Sódio)", "K (Potássio)"].map((ex) => {
-                const key = ex === "Hemoglobina" ? "hb" : ex === "Leucócitos" ? "leuco" : ex === "Ureia" ? "ureia" : ex === "Creatinina" ? "creat" : ex.includes("Na") ? "na" : "k";
-                
+              {[
+                { nome: "Hemoglobina",  key: "hb" },
+                { nome: "Leucócitos",   key: "leuco" },
+                { nome: "PCR",          key: "pcr" },
+                { nome: "Ureia",        key: "ureia" },
+                { nome: "Creatinina",   key: "creat" },
+                { nome: "Na (Sódio)",   key: "na" },
+                { nome: "K (Potássio)", key: "k" },
+              ].map(({ nome: ex, key }) => {
                 // Variáveis para os valores de hoje e dias anteriores
                 const valToday = currentPatient.labs?.today?.[key] || "";
                 const valYesterday = currentPatient.labs?.yesterday?.[key] || "";
@@ -671,7 +677,7 @@ const resumoEnteral = (nutri) => {
 
                 // Cor do dia atual
                 const todayTextColor = key === "hb" ? getHbColorClass(valToday) : "text-slate-700";
-                
+
                 // Cor dos dias anteriores
                 const getPastHbTextColor = (val) => {
                   if (key !== "hb") return "text-slate-500";
@@ -685,11 +691,11 @@ const resumoEnteral = (nutri) => {
                 return (
                   <React.Fragment key={ex}>
                     <div className="text-left py-2 font-medium">{ex}</div>
-                    
+
                     {/* INPUT (HOJE) - Fundo sempre branco, apenas texto muda de cor */}
-                    <input 
+                    <input
                       className={`text-center border-2 border-blue-100 bg-white rounded focus:border-blue-500 outline-none w-full transition-colors ${todayTextColor}`}
-                      value={valToday} 
+                      value={valToday}
                       onChange={(e) => {
                         let dataReal = currentPatient.labs?.today?.date;
                         if (!dataReal) {
@@ -700,10 +706,10 @@ const resumoEnteral = (nutri) => {
                           dataReal = `${ano}-${mes}-${dia}`;
                         }
                         updateLab(dataReal, ex, e.target.value);
-                      }} 
+                      }}
                       onBlur={() => typeof handleBlurSave === 'function' ? handleBlurSave(`Laboratório: Editou ${ex}`) : null}
                     />
-                    
+
                     {/* CÉLULAS (ONTEM E ANTEONTEM) - Fundo sempre cinza claro, apenas texto muda de cor */}
                     <div className={`flex items-center justify-center border border-slate-200 bg-slate-50 rounded transition-colors ${getPastHbTextColor(valYesterday)}`}>
                       {valYesterday}

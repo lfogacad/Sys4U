@@ -923,29 +923,30 @@ export const mergePatientData = (def, db) => {
 export const syncLabsFromHistory = (patient) => {
   // Cópia profunda para evitar mutações acidentais
   const p = JSON.parse(JSON.stringify(patient));
-  
-  const mapFullToShort = { 
-    "Hemoglobina": "hb", 
-    "Leucócitos": "leuco", 
-    "Ureia": "ureia", 
-    "Creatinina": "creat", 
-    "Na (Sódio)": "na", 
-    "K (Potássio)": "k", 
+
+  const mapFullToShort = {
+    "Hemoglobina": "hb",
+    "Leucócitos": "leuco",
+    "PCR": "pcr",
+    "Ureia": "ureia",
+    "Creatinina": "creat",
+    "Na (Sódio)": "na",
+    "K (Potássio)": "k",
     "Plaquetas": "plat"
   };
-  
+
   // Pega as datas corretas usando a função global
   const today = getManausDateStr();
   const yest = subtractDays(today, 1);
   const dbef = subtractDays(today, 2);
 
   // Inicializa a estrutura base
-  p.labs = { 
-    today: { date: today }, 
-    yesterday: { date: yest }, 
-    dayBefore: { date: dbef } 
+  p.labs = {
+    today: { date: today },
+    yesterday: { date: yest },
+    dayBefore: { date: dbef }
   };
-  
+
   // Zera todos os campos para não herdar lixo
   ["today", "yesterday", "dayBefore"].forEach((per) => {
     Object.keys(mapFullToShort).forEach((k) => p.labs[per][mapFullToShort[k]] = "");
@@ -953,11 +954,11 @@ export const syncLabsFromHistory = (patient) => {
 
   // Preenche com os dados do histórico
   const periods = [
-    { k: "today", d: today }, 
-    { k: "yesterday", d: yest }, 
+    { k: "today", d: today },
+    { k: "yesterday", d: yest },
     { k: "dayBefore", d: dbef }
   ];
-  
+
   periods.forEach((per) => {
     if (p.examHistory && p.examHistory[per.d]) {
       Object.entries(mapFullToShort).forEach(([full, short]) => {
@@ -968,7 +969,7 @@ export const syncLabsFromHistory = (patient) => {
       });
     }
   });
-  
+
   return p;
 };
 
