@@ -113,16 +113,8 @@ const CRITERIOS_DESPERTAR = [
   { id: 'semVasopressorAltaDose', label: 'Sem vasopressor em dose alta' },
   { id: 'semHipoxemiaGrave', label: 'Sem hipoxemia grave' }
 ];
-const CRITERIOS_TRE = [
-  { id: 'causaIpraEmResolucao', label: 'Causa da IRpA em resolução' },
-  { id: 'pao2Fio2Adequado', label: 'PaO2/FiO2 ≥ 150-200 (PEEP ≤ 5-8)' },
-  { id: 'semVasopressorOuBaixaDose', label: 'Sem vasopressor ou dose baixa' },
-  { id: 'semSedacaoContinua', label: 'Sem sedação contínua' },
-  { id: 'esforcoInspiratorioPresente', label: 'Esforço inspiratório presente' },
-  { id: 'semAcidoseRespiratoria', label: 'Sem acidose respiratória' },
-  { id: 'semSecrecoesExcessivas', label: 'Sem secreções excessivas' },
-  { id: 'semInstabilidadeNeurologica', label: 'Sem instabilidade neurológica' }
-];
+import { CRITERIOS_TRE } from '../hooks/useSugestoesAutoMetas';
+
 const CATEGORIAS = [
   { id: 'medicoRotina', label: 'Médico RT', cor: 'teal' },
   { id: 'medicoPlantonista', label: 'Médico Plantão', cor: 'blue' },
@@ -610,7 +602,7 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
     sugerirMeta(texto, origem, 'pendente');
     setMetasSugeridas(prev => prev.includes(origem) ? prev : [...prev, origem]);
   };
-  const metaAtivaEnf = (origem) => metasSugeridas.includes(origem);
+  const metaAtivaEnf = (origem) => metas.some(m => m.origem === origem);
 
   // Sugere meta de nutri e marca o botão correspondente como ativo
   const sugerirMetaNutri = (texto, origem, statusInicial = 'aguardando') => {
@@ -911,20 +903,6 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
   const calNaoAtingida = calDiariaNaoAtingida || calTotalNaoAtingida;
   const protNaoAtingida = protDiariaNaoAtingida || protTotalNaoAtingida;
 
-  useEffect(() => {
-    if (calNaoAtingida) sugerirMetaNutri('Aumentar aporte calórico', 'auto_aumentar_calorico');
-    if (protNaoAtingida) sugerirMetaNutri('Aumentar aporte proteico', 'auto_aumentar_proteico');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [calNaoAtingida, protNaoAtingida]);
-
-  // Sugere "Corrigir Assincronias" (aguardando confirmação) quando o fisio registra sincronismo Ruim
-  useEffect(() => {
-    if (visita.fisioterapeutaPlantonista?.sincronismo === 'Ruim') {
-      sugerirMeta('Corrigir Assincronias', 'auto_corrigir_assincronias');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visita.fisioterapeutaPlantonista?.sincronismo]);
-
   // ---------- FISIO: GASOMETRIA DO DIA ANTERIOR (todas por horário) ----------
   // Formatos de chave conhecidos no gasometriaHistory:
   //   "11/11 - 08:33"   → gasometria da fisio (DD/MM - HH:MM)
@@ -971,25 +949,6 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
     })
     .sort((a, b) => (a.hora || '').localeCompare(b.hora || ''));
 
-  // ---------- FISIO: cria a meta automática de otimização de oxigenação ----------
-  // Idempotente: sugerirMeta já ignora se a origem já existe na lista.
-  // Usa useEffect para não disparar setState durante o render.
-  const pfBaixoDetectado = gasometriasOntem.some(g => {
-    const pf = parseFloat(String(g.dados?.['P/F'] || '').replace(',', '.'));
-    return !isNaN(pf) && pf < 150;
-  });
-
-  useEffect(() => {
-    if (pfBaixoDetectado) {
-      sugerirMeta(
-        'Otimizar oxigenação / revisar suporte',
-        'auto_otimizar_oxigenacao',
-        'aguardando'
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pfBaixoDetectado]);
-
   // ---------- FISIO: IMS DO DIA ANTERIOR ----------
   // icuMobilityScale é um mapa indexado por "DD/MM/AAAA" (ex.: "11/11/2026").
   // O campo .ims guarda o valor atual como fallback.
@@ -1007,15 +966,6 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
 
   // ---------- FISIO: GERA META DE TRE SE TODOS OS CRITÉRIOS OK ----------
   const treCriterios = visita.fisioterapeutaPlantonista?.tre || {};
-  const treTodosOk = CRITERIOS_TRE.every(c => treCriterios[c.id] === true);
-
-  // Sugere "Tentativa de TRE" (aguardando confirmação) quando todos os critérios estão presentes
-  useEffect(() => {
-    if (treTodosOk) {
-      sugerirMeta('Tentativa de TRE', 'auto_tre');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [treTodosOk]);
 
   // ---------- FISIO: CONFIRMA META DE MOBILIZAÇÃO ----------
   const confirmarMetaMobilizacao = () => {
@@ -1200,19 +1150,6 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
       `Visita Multi ${ontemBR}`
     );
   };
-
-  // Gera as sugestões automáticas UMA vez ao montar (dedup por descrição/origem = idempotente)
-  useEffect(() => {
-    if (jaGeradasRef.current) return;
-    jaGeradasRef.current = true;
-    const a = calcularAnalise();
-    if (a.resumo.epHipertensao > 0) sugerirMeta('Controle pressório', 'auto_ssvv_hipertensao');
-    if (a.diureseBaixa) sugerirMeta('Estimular diurese', 'auto_diurese_baixa');
-    if (a.isConstipado) sugerirMeta('Medidas laxativas', 'auto_evacuacao_atrasada');
-    if (a.diarreiaText) sugerirMeta('Medidas constipantes', 'auto_diarreia');
-    if (a.vomitoText) sugerirMeta('Estimular esvaziamento gástrico', 'auto_vomitos');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Permissão baseada SOMENTE no cargo real atribuído no moduloadmin.
   const cargo = (

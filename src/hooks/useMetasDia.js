@@ -8,6 +8,7 @@ import {
   nomeLegivelMeta
 } from '../utils/metasAcoes';
 import { gravarMetasDia } from '../utils/metasBridge';
+import { useSugestoesAutoMetas } from './useSugestoesAutoMetas';
 
 export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, userProfile }) => {
   const [novaMeta, setNovaMeta] = useState({ descricao: '' });
@@ -62,6 +63,25 @@ export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, u
     updateP('visita', { ...visita, [dataISO]: { ...(visita[dataISO] || {}), metas: novas } });
     gravarMetasNoFirestore(novas);
   };
+
+  // BH de ontem — usado pelas sugestões automáticas (diarreia/vômito/evacuação).
+  // Se quem chamou já tiver o bhAnterior (VisitaMultiTab), a prop vence.
+  const bhAnterior = bhAnteriorProp
+    || (Array.isArray(currentPatient?.historico_bh)
+          ? currentPatient.historico_bh.find(h => h && h.date === dataOntem) || null
+          : null)
+    || currentPatient?.bh_previous
+    || null;
+
+  // Sugestões automáticas passam a rodar aqui — ou seja, sempre que o
+  // painel de metas é montado, e não só quando a Visita Multi é aberta.
+  useSugestoesAutoMetas({
+    currentPatient,
+    atualizarMetas,
+    dataISO,
+    bhAnterior,
+    calcularDiurese12hMlKgH,
+  });
 
   const adicionarMetaManual = (tipo, descricao) => {
     if (!descricao.trim()) return;
@@ -165,6 +185,7 @@ export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, u
     ontemBR, novaMeta, setNovaMeta, modalCancelamento, setModalCancelamento,
     adicionarMetaManual, confirmarMeta, rejeitarMeta, marcarRealizado,
     cancelarMeta, cancelarMetaOntem, manterMetaOntem, metaJaMantidaHoje,
+    atualizarMetas, dataISO,
     podeConfirmarMeta: (m) => podeConfirmarMetaUtil(m, userProfile),
     podeManipularMeta: (m) => podeManipularMetaUtil(m, userProfile),
     nomeLegivelMeta
