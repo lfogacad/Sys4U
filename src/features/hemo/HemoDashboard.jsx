@@ -165,6 +165,35 @@ const HemoDashboard = ({
   };
 
   // ==============================================================
+  // MONITORAMENTO HD — rótulo da DVA e colunas extras
+  // ==============================================================
+  const dvaLabel = currentPatient.hd_config?.dvaLabel || "Nora";
+  const colunasExtras = currentPatient.hd_config?.colunasExtras || [];
+  const camposMonitoramento = ["pa", "pam", "fc", "glic", "ins", "nora", "sf", "gh",
+    ...colunasExtras.map(c => c.id)];
+
+  const gravarHDConfig = (patch, descricao) => {
+    const up = [...patients];
+    const p = JSON.parse(JSON.stringify(up[activeTab]));
+    p.hd_config = { ...(p.hd_config || {}), ...patch };
+    up[activeTab] = p;
+    setPatients(up);
+    if (descricao) save(p, descricao);
+  };
+
+  const adicionarColunaExtra = () => {
+    if (colunasExtras.length >= 3) {
+      alert("Máximo de 3 colunas extras.");
+      return;
+    }
+    const novoId = `ext_${Date.now().toString(36)}`;
+    gravarHDConfig(
+      { colunasExtras: [...colunasExtras, { id: novoId, label: "" }] },
+      "HD Controle: Adicionou coluna extra"
+    );
+  };
+
+  // ==============================================================
   // NAVEGAÇÃO POR TECLADO (MONITORAMENTO HD)
   // ==============================================================
   const handleHDKeyDown = (e, rowIndex, colIndex) => {
@@ -177,7 +206,7 @@ const HemoDashboard = ({
     let nextCol = colIndex;
     
     const maxRow = HD_TIMES.length - 1;
-    const maxCol = 7; // Temos 8 campos: pa, pam, fc, glic, ins, nora, sf, gh (índice 0 a 7)
+    const maxCol = camposMonitoramento.length - 1;
 
     // Calcula a próxima coordenada
     if (e.key === "ArrowUp") nextRow = Math.max(0, rowIndex - 1);
@@ -373,17 +402,23 @@ const HemoDashboard = ({
     </div>`;
 
     // 2. MONITORAMENTO HORÁRIO
+    const cabecalhosHD = {
+      pa: "PA", pam: "PAM", fc: "FC", glic: "GLIC", ins: "INS",
+      nora: dvaLabel, sf: "SF 0,9%", gh: "GH 50%"
+    };
     html += `<div class="section-title">Controles de Enfermagem</div>`;
     html += `<table><thead><tr>
-      <th style="width: 10%">HORA</th><th>PA</th><th>PAM</th><th>FC</th><th>GLIC</th><th>INS</th><th>NORA</th><th>SF 0,9%</th><th>GH 50%</th>
+      <th style="width: 10%">HORA</th>
+      ${camposMonitoramento.map(c => {
+        const rot = cabecalhosHD[c] || (colunasExtras.find(x => x.id === c)?.label || "");
+        return `<th>${rot}</th>`;
+      }).join("")}
     </tr></thead><tbody>`;
     HD_TIMES.forEach(time => {
       const m = currentPatient.hd_monitoramento?.[time] || {};
       html += `<tr>
         <td style="font-weight:bold">${time}</td>
-        <td>${m.pa || ""}</td><td>${m.pam || ""}</td><td>${m.fc || ""}</td>
-        <td>${m.glic || ""}</td><td>${m.ins || ""}</td><td>${m.nora || ""}</td>
-        <td>${m.sf || ""}</td><td>${m.gh || ""}</td>
+        ${camposMonitoramento.map(c => `<td>${m[c] || ""}</td>`).join("")}
       </tr>`;
     });
     html += `</tbody></table>`;
@@ -520,9 +555,19 @@ const HemoDashboard = ({
 
       {/* SECÇÃO 2: MONITORAMENTO HORÁRIO */}
       <fieldset disabled={lockNursing} className="min-w-0 border-0 p-0 m-0 mt-4">
-        <div className="flex justify-between items-center mb-2 print:hidden">
+        <div className="flex justify-between items-center mb-2 print:hidden gap-2">
           <h4 className="font-bold text-slate-700 text-sm flex items-center gap-2">CONTROLES E ANOTAÇÕES DA ENFERMAGEM</h4>
-          <button type="button" onClick={resetHDTecnico} className="print:hidden text-[10px] bg-red-100 text-red-700 px-3 py-1.5 rounded-lg hover:bg-red-200 font-bold transition-colors shadow-sm" title="Apagar monitoramento, balanço, acessos e insumos">Limpar Tudo (Técnico)</button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={adicionarColunaExtra}
+              className="text-[10px] bg-blue-100 text-blue-700 px-3 py-1.5 rounded-lg hover:bg-blue-200 font-bold transition-colors shadow-sm"
+              title="Adicionar coluna personalizada"
+            >
+              + Adicionar Coluna
+            </button>
+            <button type="button" onClick={resetHDTecnico} className="text-[10px] bg-red-100 text-red-700 px-3 py-1.5 rounded-lg hover:bg-red-200 font-bold transition-colors shadow-sm" title="Apagar monitoramento, balanço, acessos e insumos">Limpar Tudo (Técnico)</button>
+          </div>
         </div>
         <div className="overflow-x-auto border rounded-xl print:border-none print:mt-2">
           <table className="w-full text-xs text-center border-collapse table-fixed">
@@ -534,32 +579,75 @@ const HemoDashboard = ({
                 <th className="p-2 print:p-0.5 border">FC</th>
                 <th className="p-2 print:p-0.5 border">Glic.</th>
                 <th className="p-2 print:p-0.5 border">Ins. R</th>
-                <th className="p-2 print:p-0.5 border">Nora</th>
+
+                {/* DVA: seleciona o fármaco da coluna (os valores seguem em m.nora) */}
+                <th className="p-2 print:p-0.5 border text-blue-700">
+                  <select
+                    value={dvaLabel}
+                    onChange={(e) => gravarHDConfig({ dvaLabel: e.target.value }, `HD Controle: Alterou DVA para ${e.target.value}`)}
+                    className="w-full bg-transparent text-center font-bold text-blue-700 outline-none cursor-pointer print:hidden"
+                  >
+                    <option value="Nora">Nora</option>
+                    <option value="Nipride">Nipride</option>
+                    <option value="Tridil">Tridil</option>
+                  </select>
+                  <span className="hidden print:inline">{dvaLabel}</span>
+                </th>
+
                 <th className="p-2 print:p-0.5 border">S.F. 0,9%</th>
                 <th className="p-2 print:p-0.5 border text-blue-700">GH 50%</th>
+
+                {/* COLUNAS EXTRAS — nome editável e "×" para remover */}
+                {colunasExtras.map((c) => (
+                  <th key={c.id} className="p-1 print:p-0.5 border text-blue-700">
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={c.label || ""}
+                        placeholder="Coluna..."
+                        onChange={(e) => {
+                          const nova = colunasExtras.map(x =>
+                            x.id === c.id ? { ...x, label: e.target.value } : x
+                          );
+                          gravarHDConfig({ colunasExtras: nova });
+                        }}
+                        onBlur={() => handleBlurSave("HD Controle: Renomeou coluna extra")}
+                        className="w-full bg-transparent text-center font-bold outline-none print:hidden"
+                      />
+                      <span className="hidden print:inline">{c.label}</span>
+                      <button
+                        type="button"
+                        onClick={() => gravarHDConfig(
+                          { colunasExtras: colunasExtras.filter(x => x.id !== c.id) },
+                          "HD Controle: Removeu coluna extra"
+                        )}
+                        className="text-red-500 font-bold px-1 print:hidden"
+                        title="Remover coluna"
+                      >×</button>
+                    </div>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {HD_TIMES.map((time, rowIndex) => (
                 <tr key={time} className="hover:bg-slate-50">
                   <td className="p-1 print:p-0 border font-bold text-slate-600 bg-slate-50">{time}</td>
-                  {["pa", "pam", "fc", "glic", "ins", "nora", "sf", "gh"].map((campo, colIndex) => (
+                  {camposMonitoramento.map((campo, colIndex) => (
                     <td key={campo} className="p-0 border print:overflow-visible">
-                      <input 
-                        type="text" 
-                        // 👇 AS COORDENADAS INVISÍVEIS PARA O TECLADO
+                      <input
+                        type="text"
                         data-hd-row={rowIndex}
                         data-hd-col={colIndex}
-                        className="w-full h-full text-center outline-none bg-transparent focus:bg-blue-50 p-1 print:hidden" 
-                        value={currentPatient.hd_monitoramento?.[time]?.[campo] || ""} 
-                        
-                        // 👇 ACIONA O MOTOR DO TECLADO AQUI
+                        className="w-full h-full text-center outline-none bg-transparent focus:bg-blue-50 p-1 print:hidden"
+                        value={currentPatient.hd_monitoramento?.[time]?.[campo] || ""}
                         onKeyDown={(e) => handleHDKeyDown(e, rowIndex, colIndex)}
-                        
-                        onChange={(e) => updateHDMonitoramento(time, campo, e.target.value)} 
-                        onBlur={() => handleBlurSave(`HD Controle: Editou ${campo.toUpperCase()} às ${time}`)} 
+                        onChange={(e) => updateHDMonitoramento(time, campo, e.target.value)}
+                        onBlur={() => handleBlurSave(`HD Controle: Editou ${campo.toUpperCase()} às ${time}`)}
                       />
-                      <span className="hidden print:block text-center text-[8px] w-full align-middle">{currentPatient.hd_monitoramento?.[time]?.[campo] || ""}</span>
+                      <span className="hidden print:block text-center text-[8px] w-full align-middle">
+                        {currentPatient.hd_monitoramento?.[time]?.[campo] || ""}
+                      </span>
                     </td>
                   ))}
                 </tr>
