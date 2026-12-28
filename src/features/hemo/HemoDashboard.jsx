@@ -1,5 +1,5 @@
-import React from 'react';
-import { doc, getDoc } from 'firebase/firestore';
+import React, { useState, useEffect } from 'react';
+import { doc, getDoc, collection, getDocs } from 'firebase/firestore';
 import { db } from '../../config/firebase';
 import { Filter, Printer, Edit3 } from 'lucide-react';
 import { HD_TIMES, HD_SUPPLIES } from '../../constants/clinicalLists';
@@ -33,6 +33,42 @@ const HemoDashboard = ({
   // Só destranca se a tela estiver liberada (isEditable) E o usuário tiver a chave certa
   const lockDoctor = !isEditable || !canEditMedical;
   const lockNursing = !isEditable || !canEditNursing;
+
+  // ==============================================================
+  // NEFROLOGISTAS — mesma fonte do select de Nefrologista da Escala
+  // (coleção "profissionais", categoria "Nefrologista")
+  // ==============================================================
+  const [nefros, setNefros] = useState([]);
+
+  useEffect(() => {
+    let ativo = true;
+    const carregarNefros = async () => {
+      try {
+        const snap = await getDocs(collection(db, 'profissionais'));
+        if (!ativo) return;
+
+        const norm = (s) => String(s || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .trim();
+
+        // Só categoria "Nefrologista" (mesmo valor do handleCategoriaChange do moduloadmin)
+        const lista = snap.docs
+          .map(d => ({ id: d.id, ...d.data() }))
+          .filter(p => norm(p.categoria) === 'nefrologista')
+          .map(p => ({ id: p.id, nome: String(p.nome || '').trim() }))
+          .filter(p => p.nome)
+          .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+        setNefros(lista);
+      } catch (err) {
+        console.warn('[HD] Falha ao carregar nefrologistas:', err);
+      }
+    };
+    carregarNefros();
+    return () => { ativo = false; };
+  }, []);
 
   // --- FUNÇÕES INTERNAS DA HEMODIÁLISE ---
   const resetHDMedica = () => {
@@ -215,6 +251,16 @@ const HemoDashboard = ({
     const cobreMinuto = (faixas, min) => faixas.some(([a, b]) => min >= a && min < b);
     const sobrepoe = (faixas, ini, fim) => faixas.some(([a, b]) => a < fim && b > ini);
 
+    // Remove sufixos de matrícula e marcações do nome vindo da escala
+    // ("LUCIANO FOGAÇA DIAS 11419" → "LUCIANO FOGAÇA DIAS")
+    const limparNomeProfissional = (nome, matricula) => {
+      let n = String(nome || '').replace(/\s*\[(?:EXCLUÍDO|EXTRA)\]\s*/gi, '').trim();
+      const mat = String(matricula || '').trim();
+      if (mat) n = n.replace(new RegExp(`\\s*\\b${mat}\\b\\s*$`), '');
+      n = n.replace(/\s+\d{3,}\s*$/, '');      // matrícula no fim (3+ dígitos)
+      return n.replace(/\s{2,}/g, ' ').trim();
+    };
+
     const lerEscalaDia = async (categoria) => {
       try {
         const snap = await getDoc(doc(db, 'escalas', categoria, 'meses', mesChave));
@@ -229,7 +275,7 @@ const HemoDashboard = ({
           .filter(p => !/\[EXCLUÍDO\]/i.test(p.nome))
           .filter(p => p.extra !== true)
           .map(p => ({
-            nome: String(p.nome).replace(/\s*\[(?:EXCLUÍDO|EXTRA)\]\s*/gi, '').trim(),
+            nome: limparNomeProfissional(p.nome, p.matricula),
             turno: String(p.turno || '').replace(/^Plantão\s*/i, ''),
             horario: String(p.horario || ''),
             sigla: String(p.sigla || ''),
@@ -385,10 +431,10 @@ const HemoDashboard = ({
 
     // Rodapé de Assinaturas
     html += `<div class="signature-grid">
-      <div class="sig-item"><div class="sig-line"></div>NEFROLOGISTA<br>${pr.nefro || ""}</div>
-      <div class="sig-item"><div class="sig-line"></div>MÉDICO PLANTONISTA<br>${nomeMedicoPlantao || pr.medico_plantonista || ""}</div>
-      <div class="sig-item"><div class="sig-line"></div>TÉC. EM HEMODIÁLISE<br>${nomeTecHemo || pr.tec_nefro || ""}</div>
-      <div class="sig-item"><div class="sig-line"></div>ENFERMAGEM RESP.<br>${nomeEnfPlantao || currentPatient.hd_anotacoes?.tecnico || ""}</div>
+      <div class="sig-item"><div class="sig-line"></div>NEFROLOGISTA<br>${limparNomeProfissional(pr.nefro) || ""}</div>
+      <div class="sig-item"><div class="sig-line"></div>MÉDICO PLANTONISTA<br>${nomeMedicoPlantao || limparNomeProfissional(pr.medico_plantonista) || ""}</div>
+      <div class="sig-item"><div class="sig-line"></div>TÉC. EM HEMODIÁLISE<br>${nomeTecHemo || limparNomeProfissional(pr.tec_nefro) || ""}</div>
+      <div class="sig-item"><div class="sig-line"></div>ENFERMAGEM RESP.<br>${nomeEnfPlantao || limparNomeProfissional(currentPatient.hd_anotacoes?.tecnico) || ""}</div>
     </div>`;
 
     html += `</body></html>`;
@@ -431,8 +477,31 @@ const HemoDashboard = ({
 
       {/* SECÇÃO 1: PRESCRIÇÃO MÉDICA */}
       <fieldset disabled={lockDoctor} className="p-4 border rounded-xl bg-blue-50/30 print:border print:p-1 min-w-0 m-0 print:mb-1">
-        <div className="flex justify-between items-center mb-3 print:mb-1">
+        <div className="flex justify-between items-center mb-3 print:mb-1 gap-3">
           <h4 className="font-bold text-blue-800 text-sm section-title m-0">PRESCRIÇÃO MÉDICA DE HEMODIÁLISE</h4>
+
+          {/* SELECT DO NEFROLOGISTA — grava no mesmo campo que a ficha imprime */}
+          <div className="flex items-center gap-2 print:hidden">
+            <label className="text-[10px] font-bold text-slate-500 uppercase whitespace-nowrap">Nefrologista:</label>
+            <select
+              value={currentPatient.hd_prescricao?.nefro || ""}
+              onChange={(e) => updateNested("hd_prescricao", "nefro", e.target.value)}
+              onBlur={() => handleBlurSave("HD: Selecionou Nefrologista")}
+              className="p-2 bg-blue-50 border border-blue-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-slate-700 text-xs min-w-[220px]"
+            >
+              <option value="">Selecione o nefrologista...</option>
+              {nefros.map((med) => (
+                <option key={med.id} value={med.nome}>{med.nome}</option>
+              ))}
+              {currentPatient.hd_prescricao?.nefro &&
+                !nefros.some(m => m.nome === currentPatient.hd_prescricao.nefro) && (
+                  <option value={currentPatient.hd_prescricao.nefro}>
+                    {currentPatient.hd_prescricao.nefro}
+                  </option>
+                )}
+            </select>
+          </div>
+
           <button type="button" onClick={resetHDMedica} className="print:hidden text-[10px] bg-red-100 text-red-700 px-3 py-1.5 rounded-lg hover:bg-red-200 font-bold transition-colors shadow-sm" title="Apagar todos os campos médicos">Limpar Prescrição</button>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 print:grid-cols-5 gap-4 print:gap-x-2 print:gap-y-1 text-xs print:text-[9px]">
@@ -446,13 +515,6 @@ const HemoDashboard = ({
           <div><label className="font-bold text-slate-500 print:text-black">Fluxo Dialisato</label><input type="text" className="w-full p-2 print:p-0.5 border rounded" value={currentPatient.hd_prescricao?.fluxo_dialisato || ""} onChange={(e) => updateNested("hd_prescricao", "fluxo_dialisato", e.target.value)} onBlur={() => handleBlurSave("Nefrologia: Editou Fluxo de Dialisato (Qd)")} /></div>
           <div className="md:col-span-2 print:col-span-1"><label className="font-bold text-slate-500 print:text-black">Dialisador</label><input type="text" className="w-full p-2 print:p-0.5 border rounded" value={currentPatient.hd_prescricao?.dialisador || ""} onChange={(e) => updateNested("hd_prescricao", "dialisador", e.target.value)} onBlur={() => handleBlurSave("Nefrologia: Editou Dialisador")} /></div>
           <div className="md:col-span-2 print:col-span-5"><label className="font-bold text-slate-500 print:text-black">Observação</label><input type="text" className="w-full p-2 print:p-0.5 border rounded" value={currentPatient.hd_prescricao?.obs || ""} onChange={(e) => updateNested("hd_prescricao", "obs", e.target.value)} onBlur={() => handleBlurSave("Nefrologia: Editou Observação Médica da HD")} /></div>
-        </div>
-        <div className="grid grid-cols-2 md:grid-cols-5 print:grid-cols-5 gap-2 print:gap-1 mt-4 print:mt-1 pt-2 border-t print:border-none text-[10px] print:text-[8px]">
-          <div><label className="text-slate-500 print:text-black font-bold block mb-1">Nefrologista</label><input type="text" className="w-full p-1 print:p-0 border-b print:border-b" value={currentPatient.hd_prescricao?.nefro || ""} onChange={(e) => updateNested("hd_prescricao", "nefro", e.target.value)} onBlur={() => handleBlurSave("HD: Editou Nome do Nefrologista")} /></div>
-          <div><label className="text-slate-500 print:text-black font-bold block mb-1">Téc. Nefrologia</label><input type="text" className="w-full p-1 print:p-0 border-b print:border-b" value={currentPatient.hd_prescricao?.tec_nefro || ""} onChange={(e) => updateNested("hd_prescricao", "tec_nefro", e.target.value)} onBlur={() => handleBlurSave("HD: Editou Nome do Técnico de Nefro")} /></div>
-          <div><label className="text-slate-500 print:text-black font-bold block mb-1">Plantonista Manhã</label><input type="text" className="w-full p-1 print:p-0 border-b print:border-b" value={currentPatient.hd_prescricao?.plant_m || ""} onChange={(e) => updateNested("hd_prescricao", "plant_m", e.target.value)} onBlur={() => handleBlurSave("HD: Editou Plantonista Manhã")} /></div>
-          <div><label className="text-slate-500 print:text-black font-bold block mb-1">Plantonista Tarde</label><input type="text" className="w-full p-1 print:p-0 border-b print:border-b" value={currentPatient.hd_prescricao?.plant_t || ""} onChange={(e) => updateNested("hd_prescricao", "plant_t", e.target.value)} onBlur={() => handleBlurSave("HD: Editou Plantonista Tarde")} /></div>
-          <div><label className="text-slate-500 print:text-black font-bold block mb-1">Plantonista Noite</label><input type="text" className="w-full p-1 print:p-0 border-b print:border-b" value={currentPatient.hd_prescricao?.plant_n || ""} onChange={(e) => updateNested("hd_prescricao", "plant_n", e.target.value)} onBlur={() => handleBlurSave("HD: Editou Plantonista Noite")} /></div>
         </div>
       </fieldset>
 
