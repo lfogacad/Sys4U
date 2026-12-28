@@ -29,7 +29,7 @@ import { gravarMetasDia } from '../../utils/metasBridge';
    • Persistência: currentPatient.visita[dataISO] via save()
    ============================================================ */
 
-const obterSexoPaciente = (p) => String(p?.sexo || p?.genero || '').toUpperCase();
+export const obterSexoPaciente = (p) => String(p?.sexo || p?.genero || '').toUpperCase();
 
 const criarVisitaVazia = () => ({
   medicoRotina: {
@@ -113,7 +113,16 @@ const CRITERIOS_DESPERTAR = [
   { id: 'semVasopressorAltaDose', label: 'Sem vasopressor em dose alta' },
   { id: 'semHipoxemiaGrave', label: 'Sem hipoxemia grave' }
 ];
-import { CRITERIOS_TRE } from '../hooks/useSugestoesAutoMetas';
+export const CRITERIOS_TRE = [
+  { id: 'causaIpraEmResolucao', label: 'Causa da IRpA em resolução' },
+  { id: 'pao2Fio2Adequado', label: 'PaO2/FiO2 ≥ 150-200 (PEEP ≤ 5-8)' },
+  { id: 'semVasopressorOuBaixaDose', label: 'Sem vasopressor ou dose baixa' },
+  { id: 'semSedacaoContinua', label: 'Sem sedação contínua' },
+  { id: 'esforcoInspiratorioPresente', label: 'Esforço inspiratório presente' },
+  { id: 'semAcidoseRespiratoria', label: 'Sem acidose respiratória' },
+  { id: 'semSecrecoesExcessivas', label: 'Sem secreções excessivas' },
+  { id: 'semInstabilidadeNeurologica', label: 'Sem instabilidade neurológica' }
+];
 
 const CATEGORIAS = [
   { id: 'medicoRotina', label: 'Médico RT', cor: 'teal' },
@@ -143,13 +152,13 @@ const CARACTERISTICAS_DIETA = [
 ];
 
 // ------------------- HELPERS (sem dependência externa) -------------------
-const safeNum = (v) => {
+export const safeNum = (v) => {
   if (v === null || v === undefined || v === '') return 0;
   const n = parseFloat(String(v).replace(',', '.'));
   return isNaN(n) ? 0 : n;
 };
 
-const temPerdaNoBH = (bh, nome) => {
+export const temPerdaNoBH = (bh, nome) => {
   if (!bh || !bh.losses) return false;
   return Object.keys(bh.losses).some((h) => {
     const val = String(bh.losses[h]?.[nome] || '').trim().toLowerCase();
@@ -158,7 +167,7 @@ const temPerdaNoBH = (bh, nome) => {
   });
 };
 
-const diasDesde = (dataStr) => {
+export const diasDesde = (dataStr) => {
   if (!dataStr) return null;
   const partes = String(dataStr).split('-');
   let d;
@@ -172,7 +181,7 @@ const diasDesde = (dataStr) => {
 };
 
 // Replica EXATAMENTE a lógica da evolução médica (ModuloUTI)
-const gerarResumoSSVV = (patient, isFem, bhAlvo) => {
+export const gerarResumoSSVV = (patient, isFem, bhAlvo) => {
   const vitals = bhAlvo?.vitals || patient?.bh?.vitals || {};
   let tempMax = 0, hasSpo2 = false;
   let epFebre = 0, epHipotermia = 0, epTaquicardia = 0, epBradicardia = 0;

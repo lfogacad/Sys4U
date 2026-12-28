@@ -10,7 +10,7 @@ import {
 import { gravarMetasDia } from '../utils/metasBridge';
 import { useSugestoesAutoMetas } from './useSugestoesAutoMetas';
 
-export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, userProfile }) => {
+export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, userProfile, calcularDiurese12hMlKgH }) => {
   const [novaMeta, setNovaMeta] = useState({ descricao: '' });
   const [modalCancelamento, setModalCancelamento] = useState(null);
 
@@ -65,11 +65,10 @@ export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, u
   };
 
   // BH de ontem — usado pelas sugestões automáticas (diarreia/vômito/evacuação).
-  // Se quem chamou já tiver o bhAnterior (VisitaMultiTab), a prop vence.
-  const bhAnterior = bhAnteriorProp
-    || (Array.isArray(currentPatient?.historico_bh)
-          ? currentPatient.historico_bh.find(h => h && h.date === dataOntem) || null
-          : null)
+  const bhAnterior =
+    (Array.isArray(currentPatient?.historico_bh)
+      ? currentPatient.historico_bh.find(h => h && h.date === dataOntem) || null
+      : null)
     || currentPatient?.bh_previous
     || null;
 

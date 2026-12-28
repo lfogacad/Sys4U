@@ -1,25 +1,15 @@
 import { useEffect, useRef } from 'react';
-// ⚠️ Copie a linha do topo da VisitaMultiTab que já traz estes utilitários
+
+// Todas as dependências são helpers de módulo da VisitaMultiTab.
+// Ajuste o caminho relativo conforme a pasta do componente
+// (use o mesmo specifier que o OverviewTab usa para importar VisitaMultiTab).
 import {
   gerarResumoSSVV,
   obterSexoPaciente,
   temPerdaNoBH,
   diasDesde,
-  safeNum,
-} from '../utils/core';
-
-// Critérios de TRE — fonte única. A VisitaMultiTab deve importar daqui
-// em vez de manter a cópia local.
-export const CRITERIOS_TRE = [
-  { id: 'causaIpraEmResolucao', label: 'Causa da IRpA em resolução' },
-  { id: 'pao2Fio2Adequado', label: 'PaO2/FiO2 ≥ 150-200 (PEEP ≤ 5-8)' },
-  { id: 'semVasopressorOuBaixaDose', label: 'Sem vasopressor ou dose baixa' },
-  { id: 'semSedacaoContinua', label: 'Sem sedação contínua' },
-  { id: 'esforcoInspiratorioPresente', label: 'Esforço inspiratório presente' },
-  { id: 'semAcidoseRespiratoria', label: 'Sem acidose respiratória' },
-  { id: 'semSecrecoesExcessivas', label: 'Sem secreções excessivas' },
-  { id: 'semInstabilidadeNeurologica', label: 'Sem instabilidade neurológica' }
-];
+  CRITERIOS_TRE,
+} from '../components/tabs/VisitaMultiTab';
 
 /**
  * Motor de sugestões automáticas de metas do dia.
@@ -38,7 +28,6 @@ export const useSugestoesAutoMetas = ({
   bhAnterior,
   calcularDiurese12hMlKgH,
 }) => {
-  const jaGeradasRef = useRef(false);
 
   const sugerirMeta = (descricao, origem, statusInicial = 'aguardando') => {
     if (typeof atualizarMetas !== 'function') return;
@@ -134,18 +123,24 @@ export const useSugestoesAutoMetas = ({
 
   // ---------- DISPAROS ----------
 
-  // 1) Pacote inicial — uma vez ao montar
+  // 1) SSVV / BH — recalcula a cada render e reagenda quando os dados mudam.
+  //    sugerirMeta é idempotente (dedup por origem), então rodar de novo não duplica.
+  const analise = currentPatient?.id ? calcularAnalise() : null;
+  const hipertensao  = Number(analise?.resumo?.epHipertensao) || 0;
+  const diureseBaixa = !!analise?.diureseBaixa;
+  const constipado   = !!analise?.isConstipado;
+  const diarreiaText = analise?.diarreiaText || '';
+  const vomitoText   = analise?.vomitoText || '';
+
   useEffect(() => {
-    if (jaGeradasRef.current) return;
-    jaGeradasRef.current = true;
-    const a = calcularAnalise();
-    if (a.resumo.epHipertensao > 0) sugerirMeta('Controle pressório', 'auto_ssvv_hipertensao');
-    if (a.diureseBaixa) sugerirMeta('Estimular diurese', 'auto_diurese_baixa');
-    if (a.isConstipado) sugerirMeta('Medidas laxativas', 'auto_evacuacao_atrasada');
-    if (a.diarreiaText) sugerirMeta('Medidas constipantes', 'auto_diarreia');
-    if (a.vomitoText) sugerirMeta('Estimular esvaziamento gástrico', 'auto_vomitos');
+    if (!currentPatient?.id) return;   // aguarda o paciente carregar
+    if (hipertensao > 0) sugerirMeta('Controle pressório', 'auto_ssvv_hipertensao');
+    if (diureseBaixa)    sugerirMeta('Estimular diurese', 'auto_diurese_baixa');
+    if (constipado)      sugerirMeta('Medidas laxativas', 'auto_evacuacao_atrasada');
+    if (diarreiaText)    sugerirMeta('Medidas constipantes', 'auto_diarreia');
+    if (vomitoText)      sugerirMeta('Estimular esvaziamento gástrico', 'auto_vomitos');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [currentPatient?.id, dataISO, hipertensao, diureseBaixa, constipado, diarreiaText, vomitoText]);
 
   // 2) Nutri
   useEffect(() => {

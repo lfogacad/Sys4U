@@ -5,6 +5,7 @@ import ModuloCulturas from '../ModuloCulturas';
 import VisitaMultiTab from './VisitaMultiTab';
 import PainelMetasDia from '../PainelMetasDia';
 import { useMetasDia } from '../../hooks/useMetasDia';
+import { calculateDiurese12hMlKgH as calculateDiureseCore } from '../../utils/core';
 
 const OverviewTab = ({
   viewMode,
@@ -33,9 +34,16 @@ const OverviewTab = ({
   updateNested,
   handleBlurSave,
   userProfile,
-  updateP
+  updateP,
+  atualizarMetasPaciente
 }) => {
-  const metas = useMetasDia({ currentPatient, updateP, handleBlurSave, userProfile });
+const metas = useMetasDia({
+  currentPatient,
+  updateP,
+  atualizarMetasPaciente,          // ← ver item 2
+  userProfile,
+  calcularDiurese12hMlKgH: calculateDiurese12hMlKgH || calculateDiureseCore,
+});
   
   // Se o ModuloUTI não mandar o viewMode, ou não for overview, esconde.
   if (viewMode && viewMode !== "overview") return null;

@@ -1733,14 +1733,28 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     }
   };
 
+  // Normaliza "bed_3", "3" e 3 para o mesmo valor — permite casar id com leito.
+  const normalizarIdLeito = (v) => String(v ?? '').replace(/bed_/gi, '').trim();
+
   // Aplica o updater em QUALQUER dia (hoje ou ontem), atualizando estado e banco.
   const atualizarMetasDiaPaciente = (pacienteId, dia, updater) => {
-    const chave = `${pacienteId}|${dia}`;
-    const paciente = (patientsRef.current || []).find(p => p && p.id === pacienteId);
+    const alvo = normalizarIdLeito(pacienteId);
+    const lista = patientsRef.current || [];
+
+    const paciente = lista.find(p => p && (
+      normalizarIdLeito(p.id) === alvo ||
+      normalizarIdLeito(p.leito) === alvo
+    ));
+
     if (!paciente) {
-      console.warn("[SYS4U] Paciente não encontrado para atualizar metas:", pacienteId);
+      console.warn("[SYS4U] Paciente não encontrado para atualizar metas:", pacienteId,
+        "| ids no ref:", lista.map(p => p?.id ?? p?.leito));
       return;
     }
+
+    // Chave do cache com o id REAL do paciente (o listener dedicado usa o mesmo
+    // formato `${p.id}|${dataISO}` — sem isso o anti-eco não casa).
+    const chave = `${paciente.id ?? pacienteId}|${dia}`;
 
     const atuais = metasCacheRef.current[chave]
       ?? paciente.visita?.[dia]?.metas
@@ -1750,7 +1764,9 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     metasCacheRef.current[chave] = novasMetas;
 
     setPatients(prev => prev.map(p => {
-      if (!p || p.id !== pacienteId) return p;
+      if (!p) return p;
+      const bate = normalizarIdLeito(p.id) === alvo || normalizarIdLeito(p.leito) === alvo;
+      if (!bate) return p;
       const visita = p.visita || {};
       return {
         ...p,
@@ -7894,6 +7910,7 @@ const userRole = userProfile?.role || userProfile?.perfil;
                         updateNested={updateNested}
                         userProfile={userProfile}
                         isOverviewEditable={isOverviewEditable}
+                        atualizarMetasPaciente={atualizarMetasPaciente}
                       />
                     )
                   )}
