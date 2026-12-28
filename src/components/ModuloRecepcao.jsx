@@ -63,6 +63,9 @@ const ModuloRecepcao = ({ userProfile }) => {
 
   const [formData, setFormData] = useState(FORM_DATA_INICIAL);
 
+  // true = edição de paciente que já está internado/na fila (salva só o cadastro)
+  const [modoEdicao, setModoEdicao] = useState(false);
+
   // 🛡️ Rede de segurança: sempre que entrar em 'register' sem paciente,
   // garante que a ficha está vazia (cobre caminhos futuros que esqueçam o reset).
   useEffect(() => {
@@ -121,18 +124,26 @@ const ModuloRecepcao = ({ userProfile }) => {
     }
   };
 
-const handleOpenRegister = (isEditing = false) => {
-  if (isEditing && patient) {
-    // Revisão: preenche com os dados do paciente localizado
-    setFormData({ ...FORM_DATA_INICIAL, ...patient });
-  } else {
-    // 🔒 CAMPO ESTÉRIL: novo cadastro começa 100% vazio.
-    // Único campo herdado é o CPF já pesquisado na tela de busca.
-    setFormData({ ...FORM_DATA_INICIAL, cpf: cpf || '' });
-    setPatient(null);
-  }
-  setView('register');
-};
+  const handleOpenRegister = (isEditing = false, editandoInternado = false) => {
+    if (isEditing && patient) {
+      // Revisão/Edição: copia SÓ os campos da ficha — não arrasta id, status,
+      // cadastradoPor, dataCriacao etc. para dentro do formulário.
+      const base = {};
+      Object.keys(FORM_DATA_INICIAL).forEach(k => { base[k] = patient[k] ?? ''; });
+      // Máscaras são visuais: reaplica na leitura (o save tira de novo)
+      base.cpf = mascaraCPF(base.cpf);
+      base.cns = mascaraCNS(base.cns);
+      base.telefone = mascaraTelefone(base.telefone);
+      base.telefoneContatos = mascaraTelefone(base.telefoneContatos);
+      setFormData(base);
+    } else {
+      // 🔒 CAMPO ESTÉRIL: novo cadastro começa 100% vazio.
+      setFormData({ ...FORM_DATA_INICIAL, cpf: cpf || '' });
+      setPatient(null);
+    }
+    setModoEdicao(editandoInternado);
+    setView('register');
+  };
 
   // 🔠 NORMALIZAÇÃO PARA MAIÚSCULAS: esta tela de cadastro aceita somente
   // letras maiúsculas nos campos de texto livre. Campos numéricos (CPF, CNS,
@@ -175,10 +186,6 @@ const handleOpenRegister = (isEditing = false) => {
   const handleSaveAndPrepareForward = async (e) => {
     e.preventDefault();
     if (!formData.nome || !formData.cpf) return alert("Nome e CPF são obrigatórios.");
-
-    // 🔢 NÚMERO PURO NO BANCO: a máscara é apenas visual (durante a digitação).
-    // No momento de gravar, removemos todos os caracteres não numéricos dos
-    // campos mascarados — o Firestore recebe só os dígitos.
     const camposMascarados = ['cpf', 'cns', 'telefone', 'telefoneContatos'];
     const dadosParaGravar = { ...formData };
     camposMascarados.forEach(campo => {
@@ -186,9 +193,27 @@ const handleOpenRegister = (isEditing = false) => {
         dadosParaGravar[campo] = dadosParaGravar[campo].replace(/\D/g, '');
       }
     });
-
     try {
       let currentPatientId = patient?.id;
+
+      // ─── MODO EDIÇÃO: paciente já internado / na fila ───
+      // Atualiza apenas o cadastro e volta para a busca.
+      // NÃO abre o modal de setor e NÃO regrava fila_espera.
+      if (modoEdicao && currentPatientId) {
+        await updateDoc(doc(db, "pacientes", currentPatientId), {
+          ...dadosParaGravar,
+          atualizadoPor: userProfile?.nome || "Admin",
+          dataAtualizacao: serverTimestamp()
+        });
+        alert("Cadastro atualizado com sucesso!");
+        setFormData(FORM_DATA_INICIAL);
+        setPatient(null);
+        setModoEdicao(false);
+        setCpf('');
+        setStatus('idle');
+        setView('search');
+        return;
+      }
 
       // Se NÃO tem ID, é um paciente novo. Salva no banco.
       if (!currentPatientId) {
@@ -202,10 +227,8 @@ const handleOpenRegister = (isEditing = false) => {
         await updateDoc(doc(db, "pacientes", currentPatientId), dadosParaGravar);
         setPatient({ ...dadosParaGravar, id: currentPatientId });
       }
-
       // Tudo salvo, agora pergunta o setor!
       setShowSectorModal(true);
-
     } catch (error) {
       console.error("Erro ao salvar:", error);
       alert("Erro ao salvar a ficha do paciente.");
@@ -264,6 +287,7 @@ const handleOpenRegister = (isEditing = false) => {
                 onClick={() => {
                   setFormData(FORM_DATA_INICIAL);
                   setPatient(null);
+                  setModoEdicao(false);
                   setView('search');
                 }}
                 className="p-2 bg-white rounded-full shadow-sm hover:bg-slate-100 transition-colors"
@@ -272,13 +296,18 @@ const handleOpenRegister = (isEditing = false) => {
               </button>
               <div>
                 <h2 className="text-2xl font-black text-slate-800 flex items-center gap-2">
-                  <UserPlus className="text-emerald-500" /> {patient?.id ? "Revisão de Ficha Cadastral" : "Novo Cadastro"}
+                  <UserPlus className="text-emerald-500" />
+                  {modoEdicao ? "Editar Ficha Cadastral" : patient?.id ? "Revisão de Ficha Cadastral" : "Novo Cadastro"}
                 </h2>
-                <p className="text-sm text-slate-500">Revise os dados e encaminhe para o setor de internação.</p>
+                <p className="text-sm text-slate-500">
+                  {modoEdicao
+                    ? "Altere os dados do cadastro. A internação atual permanece intacta."
+                    : "Revise os dados e encaminhe para o setor de internação."}
+                </p>
               </div>
             </div>
             <button onClick={handleSaveAndPrepareForward} className="bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-sm transition-colors">
-              <Send size={18} /> Salvar e Encaminhar
+              <Send size={18} /> {modoEdicao ? "Salvar Alterações" : "Salvar e Encaminhar"}
             </button>
           </div>
 
@@ -508,9 +537,12 @@ const handleOpenRegister = (isEditing = false) => {
                 <p className="text-sm text-slate-600 mt-1">Este paciente já consta como <b>Internado</b> ou na <b>Fila de Espera</b>.</p>
               </div>
             </div>
-            <div className="bg-amber-100 text-amber-700 px-6 py-3 rounded-xl font-bold border border-amber-200">
-               Ação Bloqueada
-            </div>
+            <button
+              onClick={() => handleOpenRegister(true, true)}
+              className="bg-amber-600 hover:bg-amber-700 text-white px-6 py-3 rounded-xl font-bold shadow-sm transition-colors w-full sm:w-auto"
+            >
+              Editar Dados do Cadastro
+            </button>
           </div>
         )}
 

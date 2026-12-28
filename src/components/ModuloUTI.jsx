@@ -485,6 +485,10 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
 
   const [showPatientDataModal, setShowPatientDataModal] = useState(false);
 
+  // --- Ficha cadastral completa (modal do leito, somente leitura) ---
+  const [fichaCadastral, setFichaCadastral] = useState(null);
+  const [carregandoFicha, setCarregandoFicha] = useState(false);
+
   const [isReadOnly, setIsReadOnly] = useState(false);
 
   const [notificacaoAlta, setNotificacaoAlta] = useState(null);
@@ -577,6 +581,92 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
 
   // State para guardar quais dias foram destravados nesta sessão
   const [unlockedBHDates, setUnlockedBHDates] = useState([]);
+
+  // --- Ficha cadastral completa (modal do leito, somente leitura) ---
+  useEffect(() => {
+    if (!showPatientDataModal) { setFichaCadastral(null); return; }
+    const cpfAlvo = String(currentPatient?.cpf || '').replace(/\D/g, '');
+    if (!cpfAlvo) { setFichaCadastral(null); return; }
+    let ativo = true;
+    setCarregandoFicha(true);
+    (async () => {
+      try {
+        const snap = await getDocs(query(collection(db, "pacientes"), where("cpf", "==", cpfAlvo)));
+        if (!ativo) return;
+        setFichaCadastral(snap.empty ? null : { id: snap.docs[0].id, ...snap.docs[0].data() });
+      } catch (e) {
+        console.error("[SYS4U] Falha ao carregar ficha cadastral:", e);
+        if (ativo) setFichaCadastral(null);
+      } finally {
+        if (ativo) setCarregandoFicha(false);
+      }
+    })();
+    return () => { ativo = false; };
+  }, [showPatientDataModal, currentPatient?.cpf]);
+
+  // Rótulos da ficha cadastral, na mesma ordem do formulário da Recepção
+  const CAMPOS_FICHA = [
+    ["nome", "Nome Completo", "texto"],
+    ["nomeSocial", "Nome Social", "texto"],
+    ["cpf", "CPF", "cpf"],
+    ["cns", "Cartão SUS (CNS)", "cns"],
+    ["passaporte", "Passaporte", "texto"],
+    ["dataNascimento", "Data de Nascimento", "data"],
+    ["sexo", "Sexo", "sexo"],
+    ["identidadeGenero", "Identidade de Gênero", "texto"],
+    ["nomeMae", "Nome da Mãe", "texto"],
+    ["nomePai", "Nome do Pai", "texto"],
+    ["cor", "Cor/Raça", "texto"],
+    ["nacionalidade", "Nacionalidade", "texto"],
+    ["naturalidade", "Naturalidade", "texto"],
+    ["estadoCivil", "Estado Civil", "texto"],
+    ["conjuge", "Cônjuge", "texto"],
+    ["grauInstrucao", "Grau de Instrução", "texto"],
+    ["profissao", "Profissão", "texto"],
+    ["religiao", "Religião", "texto"],
+    ["telefone", "Telefone do Paciente", "tel"],
+    ["telefoneContatos", "Telefone de Contatos", "tel"],
+    ["endereco", "Endereço Completo", "texto"],
+    ["responsavelLegal", "Responsável Legal", "texto"],
+    ["alergias", "Alergias Relatadas", "texto"],
+    ["procedencia", "Procedência/Origem", "texto"]
+  ];
+
+  const formatarValorFicha = (valor, tipo) => {
+    const v = String(valor ?? '').trim();
+    if (!v) return '';
+    if (tipo === 'data') {
+      const p = v.split('-');
+      return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : v;
+    }
+    if (tipo === 'sexo') return v === 'M' ? 'Masculino' : v === 'F' ? 'Feminino' : v;
+    if (tipo === 'cpf') {
+      const d = v.replace(/\D/g, '');
+      return d.length === 11 ? `${d.slice(0,3)}.${d.slice(3,6)}.${d.slice(6,9)}-${d.slice(9)}` : d;
+    }
+    if (tipo === 'cns') {
+      const d = v.replace(/\D/g, '');
+      return d.length === 15 ? `${d.slice(0,3)} ${d.slice(3,7)} ${d.slice(7,11)} ${d.slice(11)}` : d;
+    }
+    if (tipo === 'tel') {
+      const d = v.replace(/\D/g, '');
+      if (d.length === 11) return `(${d.slice(0,2)}) ${d.slice(2,7)}-${d.slice(7)}`;
+      if (d.length === 10) return `(${d.slice(0,2)}) ${d.slice(2,6)}-${d.slice(6)}`;
+      return d;
+    }
+    return v;
+  };
+
+  const ficha = fichaCadastral || currentPatient || {};
+  const dadosFicha = [];
+  CAMPOS_FICHA.forEach(([key, label, tipo]) => {
+    const valor = formatarValorFicha(ficha[key], tipo);
+    if (!valor) return;
+    dadosFicha.push([label, valor]);
+    if (key === 'dataNascimento' && ficha.dataNascimento) {
+      dadosFicha.push(["Idade Atual", `${calculateAge(ficha.dataNascimento)} anos`]);
+    }
+  });
 
   // Função para programar o destravamento: cada edição RENOVIA o timer.
   // Após 5 segundos SEM novas edições, o listener volta a receber snapshots.
@@ -9195,7 +9285,7 @@ const userRole = userProfile?.role || userProfile?.perfil;
       {/* MODAL DE DADOS CADASTRAIS (SOMENTE LEITURA) */}
       {showPatientDataModal && (
         <div className="fixed inset-0 bg-slate-900/60 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden animate-popIn">
+          <div className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden animate-popIn">
             <div className="bg-teal-600 p-4 text-white flex justify-between items-center">
               <h3 className="font-bold flex items-center gap-2">
                 <User size={20} /> Dados Cadastrais do Paciente
@@ -9204,44 +9294,41 @@ const userRole = userProfile?.role || userProfile?.perfil;
                 <X size={20} />
               </button>
             </div>
-            
-            <div className="p-6 space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="col-span-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase">Nome Completo</label>
-                  <p className="font-bold text-slate-800 uppercase">{currentPatient.nome}</p>
-                </div>
-                
-                <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase">Data de Nascimento</label>
-                  <p className="font-bold text-slate-800">
-                    {currentPatient.dataNascimento ? currentPatient.dataNascimento.split('-').reverse().join('/') : "-"}
-                  </p>
-                </div>
 
-                <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase">Idade Atual</label>
-                  <p className="font-bold text-slate-800">{currentPatient.dataNascimento ? `${calculateAge(currentPatient.dataNascimento)} anos` : "-"}</p>
-                </div>
+            <div className="p-6 max-h-[70vh] overflow-y-auto space-y-4">
+              <p className="text-xs font-bold text-slate-500 uppercase">{currentPatient.nome}</p>
 
-                <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase">Sexo</label>
-                  <p className="font-bold text-slate-800">{currentPatient.sexo === "M" ? "Masculino" : currentPatient.sexo === "F" ? "Feminino" : "-"}</p>
+              {carregandoFicha ? (
+                <div className="py-10 text-center text-slate-500 font-bold text-sm">
+                  Carregando ficha cadastral...
                 </div>
-
-                <div className="col-span-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase">Procedência/Origem</label>
-                  <p className="font-bold text-slate-800">{currentPatient.procedencia || "Não informada"}</p>
+              ) : dadosFicha.length ? (
+                <div className="grid grid-cols-2 gap-3">
+                  {dadosFicha.map(([label, valor]) => (
+                    <div
+                      key={label}
+                      className={`bg-slate-50 p-3 rounded-xl border border-slate-100 ${
+                        valor.length > 45 ? 'col-span-2' : 'col-span-2 sm:col-span-1'
+                      }`}
+                    >
+                      <label className="text-[10px] font-bold text-slate-400 uppercase">{label}</label>
+                      <p className="font-bold text-slate-800 uppercase break-words">{valor}</p>
+                    </div>
+                  ))}
                 </div>
-              </div>
+              ) : (
+                <div className="py-10 text-center text-slate-500 text-sm">
+                  Nenhum dado cadastral preenchido.
+                </div>
+              )}
 
               <div className="bg-amber-50 p-4 rounded-2xl border border-amber-100 mt-4">
                 <p className="text-[11px] text-amber-700 font-medium leading-relaxed italic">
                   * Estes dados foram importados da Recepção/Fila de Espera. Para alterações cadastrais críticas, consulte a Recepção.
                 </p>
               </div>
-              
-              <button 
+
+              <button
                 onClick={() => setShowPatientDataModal(false)}
                 className="w-full bg-slate-800 text-white font-bold py-3 rounded-xl mt-2 hover:bg-slate-900 transition-colors"
               >
