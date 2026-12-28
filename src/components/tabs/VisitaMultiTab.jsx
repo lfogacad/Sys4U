@@ -14,7 +14,7 @@ import {
   nomeLegivelMeta,
   determinarCategoriaAutor
 } from '../../utils/metasAcoes';
-import { gravarMetasDia } from '../../utils/metasBridge';
+import { gravarMetasDia, temGravadorMetas } from '../../utils/metasBridge';
 
 /* ============================================================
    VisitaMultiTab — Visita Multidisciplinar (Sys4U / UTI)
@@ -1003,8 +1003,15 @@ const metasOntemImg = [...metasSolicitacaoImg, ...raioXOntem];
   const metaConfirmada = (m) => !!m && (m.status === 'pendente' || m.status === 'realizado');  
 
 
-  // updater funcional: encadeia corretamente várias mudanças no mesmo instante
+  // updater funcional: encadeia corretamente várias mudanças no mesmo instante.
+  // Caminho preferencial: canal único (ModuloUTI), que atualiza estado + grava
+  // com anti-eco (metasPendentesRef) e deriva metasRejeitadas. Só cai no
+  // setVisita local quando o gravador não está registrado.
   const atualizarMetas = (updater) => {
+    if (temGravadorMetas() && currentPatient?.id && dataISO) {
+      const tratado = gravarMetasDia(currentPatient.id, dataISO, updater);
+      if (tratado) return;
+    }
     setVisita(prev => {
       const novasMetas = updater(prev.metas || []);
       return { ...prev, metas: novasMetas };

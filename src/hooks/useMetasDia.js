@@ -33,6 +33,25 @@ export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, u
   const metasRef = useRef(currentPatient?.visita?.[dataISO]?.metas || []);
   useEffect(() => { metasRef.current = metas || []; }, [metas]);
 
+  // Autocura: rejeições feitas antes desta blindagem passam a constar em
+  // visita[dia].metasRejeitadas, para o motor de sugestão não recriá-las.
+  useEffect(() => {
+    const id = currentPatient?.id;
+    if (!id || !db) return;
+    const lista = currentPatient?.visita?.[dataISO]?.metas || [];
+    const atuais = currentPatient?.visita?.[dataISO]?.metasRejeitadas || {};
+    const faltam = {};
+    lista.forEach(m => {
+      if (m?.status === 'rejeitada' && m.origem && !atuais[m.origem]) faltam[m.origem] = dataISO;
+    });
+    if (!Object.keys(faltam).length) return;
+    setDoc(
+      doc(db, 'leitos_uti', `bed_${String(id).replace(/bed_/g, '')}`),
+      { visita: { [dataISO]: { metasRejeitadas: faltam } } },
+      { merge: true }
+    ).catch(e => console.error('[SYS4U] Falha ao registrar rejeição antiga:', e));
+  }, [currentPatient?.id, dataISO, metas]);
+
   // Gravação dedicada: só visita[dataISO].metas. Não passa pelo save() nem
   // pelo handleBlurSave — eram eles que regravavam a visita antiga inteira.
   const gravarMetasNoFirestore = (lista) => {

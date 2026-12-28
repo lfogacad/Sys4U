@@ -1125,19 +1125,29 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
           const metasFirestore = docSnap.data()?.visita?.[dataISO]?.metas;
           if (!Array.isArray(metasFirestore)) return paciente;
 
-          const chave = `${paciente.id}|${dataISO}`;
+          const chave = chaveMetasDia(paciente.id, dataISO);
           const jsonServidor = JSON.stringify(metasFirestore);
           const pendente = metasPendentesRef.current[chave];
 
+          // 1) ANTI-ECO: enquanto a NOSSA escrita está em voo, o snapshot é o
+          //    estado antigo do cache do IndexedDB → descarta.
           if (pendente) {
             if (agora > pendente.expiraEm) {
               delete metasPendentesRef.current[chave];
             } else if (jsonServidor !== pendente.json) {
-              return paciente;              // snapshot anterior à nossa escrita
+              return paciente;
             } else {
               delete metasPendentesRef.current[chave];
             }
           }
+
+          // 2) REDE DE SEGURANÇA: sem escrita em voo (ex.: após recarregar),
+          //    nenhuma origem rejeitada hoje pode voltar como "aguardando".
+          const rejeitadas = docSnap.data()?.visita?.[dataISO]?.metasRejeitadas || {};
+          const ressurreicao = metasFirestore.some(
+            m => m && m.status === 'aguardando' && m.origem && rejeitadas[m.origem]
+          );
+          if (ressurreicao) return paciente;
 
           metasCacheRef.current[chave] = metasFirestore;
 
@@ -1709,7 +1719,19 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
 
   const salvarMetasDia = async (pacienteId, listaMetas, dia = dataISO) => {
     const metas = Array.isArray(listaMetas) ? listaMetas : [];
-    const chave = `${pacienteId}|${dia}`;
+    const chave = chaveMetasDia(pacienteId, dia);
+
+    // Derivado da própria lista: toda origem automática rejeitada entra em
+    // metasRejeitadas. Cobre QUALQUER caminho de rejeição (VisitaMultiTab,
+    // OverviewTab, useMetasDia) sem duplicar código. Com merge:true as chaves
+    // já gravadas são preservadas — nunca apaga rejeição anterior.
+    const rejeitadasNovas = {};
+    metas.forEach(m => {
+      if (m?.status === 'rejeitada' && m.origem && m.origem.startsWith('auto_')) {
+        rejeitadasNovas[m.origem] = dia;
+      }
+    });
+    const temRejeitadas = Object.keys(rejeitadasNovas).length > 0;
 
     metasCacheRef.current[chave] = metas;
     metasPendentesRef.current[chave] = { json: JSON.stringify(metas), expiraEm: Date.now() + 10000 };
@@ -1719,11 +1741,16 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     scheduleLocalEditRelease();
 
     try {
-      // Grava SÓ o dia afetado. `metas` é array → substituído inteiro; os demais
-      // dias e campos de `visita` ficam intocados pelo merge.
       await setDoc(
         doc(db, "leitos_uti", docIdDoPaciente(pacienteId)),
-        { visita: { [dia]: { metas } } },
+        {
+          visita: {
+            [dia]: {
+              metas,
+              ...(temRejeitadas ? { metasRejeitadas: rejeitadasNovas } : {})
+            }
+          }
+        },
         { merge: true }
       );
     } catch (e) {
@@ -1736,7 +1763,12 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
   // Normaliza "bed_3", "3" e 3 para o mesmo valor — permite casar id com leito.
   const normalizarIdLeito = (v) => String(v ?? '').replace(/bed_/gi, '').trim();
 
+  // Chave única de cache/pendência de metas — sempre com o id CANÔNICO
+  // (sem "bed_"). É a mesma chave lida pelo listener dedicado.
+  const chaveMetasDia = (id, dia) => `${String(id ?? '').replace(/bed_/gi, '').trim()}|${dia}`;
+
   // Aplica o updater em QUALQUER dia (hoje ou ontem), atualizando estado e banco.
+  // Regra de ouro: se o updater devolver a MESMA lista (nada mudou), NÃO escreve.
   const atualizarMetasDiaPaciente = (pacienteId, dia, updater) => {
     const alvo = normalizarIdLeito(pacienteId);
     const lista = patientsRef.current || [];
@@ -1752,14 +1784,16 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
       return;
     }
 
-    // Chave do cache com o id REAL do paciente (o listener dedicado usa o mesmo
-    // formato `${p.id}|${dataISO}` — sem isso o anti-eco não casa).
-    const chave = `${paciente.id ?? pacienteId}|${dia}`;
-
+    const chave = chaveMetasDia(paciente.id ?? pacienteId, dia);
     const atuais = metasCacheRef.current[chave]
       ?? paciente.visita?.[dia]?.metas
       ?? [];
+
     const novasMetas = typeof updater === 'function' ? updater(atuais) : updater;
+
+    // Nada mudou → NÃO grava. Sem isto, uma sugestão que já existe (updater
+    // devolve a mesma lista) regrava uma versão antiga por cima do banco.
+    if (novasMetas === atuais) return;
 
     metasCacheRef.current[chave] = novasMetas;
 
@@ -1774,7 +1808,7 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
       };
     }));
 
-    salvarMetasDia(pacienteId, novasMetas, dia);
+    salvarMetasDia(paciente.id ?? pacienteId, novasMetas, dia);
   };
 
   // Atalho para o dia de hoje — mantém a assinatura que o useMetasDia já usa.

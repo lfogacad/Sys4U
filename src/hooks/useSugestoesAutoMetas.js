@@ -33,7 +33,15 @@ export const useSugestoesAutoMetas = ({
     if (typeof atualizarMetas !== 'function') return;
     atualizarMetas(lista => {
       const base = Array.isArray(lista) ? lista : [];
+
+      // Rejeitada neste dia (registro persistente) → não sugere de novo,
+      // mesmo que a entrada tenha saído do array.
+      const rejeitadas = currentPatient?.visita?.[dataISO]?.metasRejeitadas || {};
+      if (rejeitadas[origem]) return lista;
+
+      // Já existe (em qualquer status, inclusive rejeitada) → não duplica.
       if (base.some(m => m.descricao === descricao || m.origem === origem)) return lista;
+
       return [...base, {
         id: `meta_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         descricao, origem, status: statusInicial, criadoEm: dataISO,
