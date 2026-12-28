@@ -1,4 +1,6 @@
 import React from 'react';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../../config/firebase';
 import { Filter, Printer, Edit3 } from 'lucide-react';
 import { HD_TIMES, HD_SUPPLIES } from '../../constants/clinicalLists';
 import { calculateAge, formatDateDDMM, getManausDateStr, safeNumber } from '../../utils/core';
@@ -160,7 +162,7 @@ const HemoDashboard = ({
   // ==============================================================
   // GERADOR DE PDF - FICHA DE HEMODIÁLISE (ESTILO PROFISSIONAL)
   // ==============================================================
-  const handleCustomPrintHD = () => {
+  const handleCustomPrintHD = async () => {
     const printWindow = window.open("", "_blank");
     
     // Cálculos para o balanço na impressão
@@ -168,6 +170,109 @@ const HemoDashboard = ({
     const ufRealizada = safeNumber(currentPatient.hd_balanco?.uf_realizada);
     const bhFinal = calcularHDBalancoFinal(currentPatient);
     const age = calculateAge(currentPatient.dataNascimento) || "__";
+
+    // ─── Escala do dia — turno decidido pelo horário de Manaus ───
+    const _partes = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Manaus',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    }).formatToParts(new Date());
+    const _p = (t) => _partes.find(x => x.type === t)?.value;
+    const horaManaus = Number(_p('hour') || 0);
+    const minManaus  = Number(_p('minute') || 0);
+    const agoraMin   = horaManaus * 60 + minManaus;
+
+    // 19:00–06:59 → noturno | 07:00–18:59 → diurno
+    const ehNoite = horaManaus >= 19 || horaManaus < 7;
+
+    // Após a meia-noite o plantão noturno ainda é o do dia anterior
+    let diaEscalaISO = `${_p('year')}-${_p('month')}-${_p('day')}`;
+    if (horaManaus < 7) {
+      const d = new Date(`${diaEscalaISO}T12:00:00`);
+      d.setDate(d.getDate() - 1);
+      diaEscalaISO = d.toLocaleDateString('sv-SE');
+    }
+    const [anoEsc, mesEsc, diaEsc] = diaEscalaISO.split('-');
+    const mesChave = `${anoEsc}-${mesEsc}`;
+
+    // Faixas de cobertura (em minutos do dia) de um registro de escala
+    const faixasDoRegistro = (reg) => {
+      const m = String(reg.horario || '').match(/(\d{1,2}):(\d{2})\s*(?:às|as|a|-|–)\s*(\d{1,2}):(\d{2})/i);
+      if (m) {
+        const ini = Number(m[1]) * 60 + Number(m[2]);
+        const fim = Number(m[3]) * 60 + Number(m[4]);
+        if (fim === ini) return [[0, 1440]];      // 07:00 às 07:00 = 24h
+        if (fim > ini) return [[ini, fim]];
+        return [[ini, 1440], [0, fim]];           // atravessa a meia-noite
+      }
+      // Fallback pela sigla: D/M/T/V/M3/M4/T4 = dia; N = noite; DN/2 siglas = 24h
+      const sig = String(reg.sigla || '').toUpperCase();
+      if (!sig || /DN/.test(sig) || sig.length > 2) return [[0, 1440]];
+      if (sig.includes('N')) return [[1140, 1440], [0, 420]];
+      return [[420, 1140]];
+    };
+
+    const cobreMinuto = (faixas, min) => faixas.some(([a, b]) => min >= a && min < b);
+    const sobrepoe = (faixas, ini, fim) => faixas.some(([a, b]) => a < fim && b > ini);
+
+    const lerEscalaDia = async (categoria) => {
+      try {
+        const snap = await getDoc(doc(db, 'escalas', categoria, 'meses', mesChave));
+        if (!snap.exists()) return [];
+        const dias = snap.data()?.dias || {};
+        const doDia = dias[diaEsc] || dias[String(Number(diaEsc))] || {};
+
+        const base = Object.values(doDia)
+          .filter(p => p && p.nome)
+          .filter(p => p.status === 'Confirmado')
+          .filter(p => p.statusAlteracao !== 'Excluído')
+          .filter(p => !/\[EXCLUÍDO\]/i.test(p.nome))
+          .filter(p => p.extra !== true)
+          .map(p => ({
+            nome: String(p.nome).replace(/\s*\[(?:EXCLUÍDO|EXTRA)\]\s*/gi, '').trim(),
+            turno: String(p.turno || '').replace(/^Plantão\s*/i, ''),
+            horario: String(p.horario || ''),
+            sigla: String(p.sigla || ''),
+            tipo: String(p.tipo || ''),
+            seq: Number(p.seq) || 0
+          }))
+          .sort((a, b) => a.seq - b.seq)
+          .filter((p, i, arr) => arr.findIndex(x => x.nome === p.nome) === i);
+
+        // Visita médica não assina a ficha — só entra se não houver plantão
+        const plantao = base.filter(p => p.tipo !== 'visita');
+        const lista = plantao.length ? plantao : base;
+
+        // 1º) quem cobre o minuto atual
+        const agora = lista.filter(p => cobreMinuto(faixasDoRegistro(p), agoraMin));
+        if (agora.length) return agora;
+
+        // 2º) quem cobre o turno (dia 07–19 / noite 19–07)
+        const doTurno = lista.filter(p => ehNoite
+          ? (sobrepoe(faixasDoRegistro(p), 1140, 1440) || sobrepoe(faixasDoRegistro(p), 0, 420))
+          : sobrepoe(faixasDoRegistro(p), 420, 1140));
+        return doTurno.length ? doTurno : lista;
+      } catch (err) {
+        console.warn('[HD] Falha ao ler a escala:', categoria, err);
+        return [];
+      }
+    };
+
+    const [medicosDia, enfermeirosDia, tecHemoDia] = await Promise.all([
+      lerEscalaDia('medico'),
+      lerEscalaDia('enfermeiro'),
+      lerEscalaDia('tec-hemodialise')
+    ]);
+
+    const textoAssinatura = (lista) => {
+      if (!lista.length) return '';
+      if (lista.length === 1) return lista[0].nome;
+      return lista.map(p => `${p.nome}${p.turno ? ` (${p.turno})` : ''}`).join(' / ');
+    };
+
+    const nomeMedicoPlantao = textoAssinatura(medicosDia);
+    const nomeEnfPlantao    = textoAssinatura(enfermeirosDia);
+    const nomeTecHemo       = textoAssinatura(tecHemoDia);
 
     let html = `<html><head><title>Ficha HD - ${currentPatient.nome || 'Paciente'}</title>
     <style>
@@ -187,7 +292,7 @@ const HemoDashboard = ({
       .box-item { font-size: 8px; border-bottom: 1px solid #eee; padding: 2px 0; }
       
       .notes-area { border: 1px solid #000; padding: 8px; min-height: 80px; font-size: 9px; white-space: pre-wrap; margin-top: 5px; }
-      .signature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 15px; text-align: center; font-size: 7px; }
+      .signature-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 15px; text-align: center; font-size: 7px; }
       .sig-line { border-top: 1px solid #000; margin-top: 25px; padding-top: 2px; }
     </style></head><body>`;
 
@@ -281,8 +386,9 @@ const HemoDashboard = ({
     // Rodapé de Assinaturas
     html += `<div class="signature-grid">
       <div class="sig-item"><div class="sig-line"></div>NEFROLOGISTA<br>${pr.nefro || ""}</div>
-      <div class="sig-item"><div class="sig-line"></div>TÉC. NEFROLOGIA<br>${pr.tec_nefro || ""}</div>
-      <div class="sig-item"><div class="sig-line"></div>ENFERMAGEM RESP.<br>${currentPatient.hd_anotacoes?.tecnico || ""}</div>
+      <div class="sig-item"><div class="sig-line"></div>MÉDICO PLANTONISTA<br>${nomeMedicoPlantao || pr.medico_plantonista || ""}</div>
+      <div class="sig-item"><div class="sig-line"></div>TÉC. EM HEMODIÁLISE<br>${nomeTecHemo || pr.tec_nefro || ""}</div>
+      <div class="sig-item"><div class="sig-line"></div>ENFERMAGEM RESP.<br>${nomeEnfPlantao || currentPatient.hd_anotacoes?.tecnico || ""}</div>
     </div>`;
 
     html += `</body></html>`;
