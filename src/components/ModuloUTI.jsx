@@ -7965,7 +7965,10 @@ const userRole = userProfile?.role || userProfile?.perfil;
               )}
 
               {/* Botões de transferir e liberar leito — somente desktop */}
-              {currentPatient.nome && (userProfile?.perfil === "Enfermeiro" || userProfile?.role === "Enfermeiro" || userProfile?.perfil === "Desenvolvedor" || userProfile?.role === "Desenvolvedor") && (
+              {currentPatient.nome && (
+                ["Enfermeiro", "Gerente de Enfermagem", "Desenvolvedor"].includes(userProfile?.perfil) ||
+                ["Enfermeiro", "Gerente de Enfermagem", "Desenvolvedor"].includes(userProfile?.role)
+              ) && (
                 <div className="hidden md:flex items-center gap-1">
                   <button onClick={() => setModalTrocaLeito({ isOpen: true, novoLeito: '' })} className="text-slate-300 hover:text-amber-500 transition-colors" title="Transferir para outro leito">
                     <ArrowRightLeft size={18} />
