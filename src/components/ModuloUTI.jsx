@@ -3772,6 +3772,15 @@ ${physioData.condutas || "Nenhuma conduta descrita."}`;
         ], "afebril");
       }
 
+      // ── "Mantém-se" só cabe quando a temperatura é um ESTADO
+      // ("afebril", "febril"). Quando montarStatusEpisodios devolve narrativa
+      // ("apresentou um episódio de febre..."), o verbo não pode entrar,
+      // senão a saída sai como "Mantém-se apresentou um episódio de febre".
+      const tempEhEpisodio = /^apresentou\b/i.test(tempStatus);
+      const linhaTemperatura = tempEhEpisodio
+        ? "[TEMPERATURA], [LEUCOMETRIA] e [ATB]."
+        : `${mantemSe} [TEMPERATURA], [LEUCOMETRIA] e [ATB].`;
+
       // SPO2
       let spo2Status = "sem registro de SpO2";
       if (hasSpo2) {
@@ -3864,7 +3873,12 @@ ${physioData.condutas || "Nenhuma conduta descrita."}`;
       });
       const dvaText = usaDVA ? `em uso de DVA (${drogasDVAOrdenadasEvo.join(", ")})` : "sem uso de DVA";
 
-      // 5. RENAL 
+      // 5. RENAL
+      // TRS: o checkbox "Paciente em Hemodiálise (TRS)" grava nas duas abas
+      // (medical e enfermagem) — lê das duas para não depender de qual foi tocada.
+      const emTRS = currentPatient?.medical?.hemodialise === true
+                 || currentPatient?.enfermagem?.hemodialise === true;
+      const prefixoTRS = emTRS ? "Em TRS, " : "";
       const diureseNum = parseFloat(calculateDiurese12hMlKgH(pacienteAlvo));
       const diureseStatus = (!isNaN(diureseNum) && diureseNum < 0.5) ? "Baixa diurese" : "Boa diurese";
       
@@ -4156,8 +4170,8 @@ ${physioData.condutas || "Nenhuma conduta descrita."}`;
       FORMATO OBRIGATÓRIO:
       ${formatoObrigatorioLinha1}
       ${paFinal ? '[HEMODINÂMICA], [DVA], [FC], [PA].' : '[HEMODINÂMICA], [DVA], [FC].'}
-      [DIURESE], [FUNÇÃO RENAL].
-      ${mantemSe} [TEMPERATURA], [LEUCOMETRIA] e [ATB].
+      ${prefixoTRS}[DIURESE], [FUNÇÃO RENAL].
+      ${linhaTemperatura}
       [VIA DIETA], [GLICEMIA]. [EVACUAÇÃO]. [TGI]
       DADOS CLÍNICOS REAIS:
       - [ESTADO GERAL]: ${egExtenso}
@@ -4177,7 +4191,7 @@ ${physioData.condutas || "Nenhuma conduta descrita."}`;
       - [GLICEMIA]: ${glicemiaStatus || 'sem registro de glicemia capilar'}
       - [EVACUAÇÃO]: ${evacTexto}
       - [TGI]: ${tgiIntercorrencias}
-      INSTRUÇÃO FINAL: Se o campo [TGI] contiver texto, você DEVE transcrevê-lo exatamente após a última evacuação. Se [TGI] estiver vazio, finalize a frase após a [EVACUAÇÃO]. Se [FR] existir, inclua-o na primeira linha logo após a SpO2, sem quebra de linha. Transcreva [VIA DIETA] EXATAMENTE como recebido, incluindo o parêntese quando houver (ex.: "Dieta mista (oral e enteral)"). Em seguida, na MESMA frase e separada por vírgula, transcreva [GLICEMIA] literalmente. Encerre essa frase com ponto. Depois abra nova frase para a [EVACUAÇÃO], com inicial maiúscula. Se [TGI] contiver texto, transcreva-o na sequência. NUNCA escreva apenas "mista" — o rótulo completo da via é obrigatório. Se o campo [PA] NÃO constar dos DADOS CLÍNICOS REAIS, não escreva nada sobre controle pressórico nem sobre pressão arterial: encerre a frase hemodinâmica após o [FC].`;
+      INSTRUÇÃO FINAL: Se o campo [TGI] contiver texto, você DEVE transcrevê-lo exatamente após a última evacuação. Se [TGI] estiver vazio, finalize a frase após a [EVACUAÇÃO]. Se [FR] existir, inclua-o na primeira linha logo após a SpO2, sem quebra de linha. Transcreva [VIA DIETA] EXATAMENTE como recebido, incluindo o parêntese quando houver (ex.: "Dieta mista (oral e enteral)"). Em seguida, na MESMA frase e separada por vírgula, transcreva [GLICEMIA] literalmente. Encerre essa frase com ponto. Depois abra nova frase para a [EVACUAÇÃO], com inicial maiúscula. Se [TGI] contiver texto, transcreva-o na sequência. NUNCA escreva apenas "mista" — o rótulo completo da via é obrigatório. Se o campo [PA] NÃO constar dos DADOS CLÍNICOS REAIS, não escreva nada sobre controle pressórico nem sobre pressão arterial: encerre a frase hemodinâmica após o [FC]. Se [TEMPERATURA] começar por "apresentou", NUNCA escreva "Mantém-se" antes dele — inicie a frase diretamente por "Apresentou". Quando a frase da diurese começar por "Em TRS,", escreva o que segue em minúscula (ex.: "Em TRS, baixa diurese, com falha severa da função renal.").`;
 
       // 9. LOOP DE MODELOS (GEMINI)
       const models = ["gemini-2.5-flash", "gemini-2.5-pro"];
@@ -4199,6 +4213,37 @@ ${physioData.condutas || "Nenhuma conduta descrita."}`;
 
           if (data.candidates && data.candidates[0]?.content?.parts?.[0]?.text) {
             let aiEvolucaoClinica = data.candidates[0].content.parts[0].text.trim();
+
+            // Correção determinística: se a IA repetir o "Mantém-se" do
+            // template antes de um verbo narrativo ("apresentou"), remove o
+            // verbo e capitaliza, já que a frase começa o período.
+            aiEvolucaoClinica = aiEvolucaoClinica.replace(
+              /\bMant[eé]m-se\s+(apresentou\b)/gi,
+              (_, verbo) => verbo.charAt(0).toUpperCase() + verbo.slice(1)
+            );
+
+            // ── "Em TRS" na frase de diurese/função renal ──
+            // Garante o prefixo (se a IA omitir) E deixa em minúscula o que o
+            // segue (a IA copia "[DIURESE]" que começa com maiúscula).
+            if (emTRS) {
+              aiEvolucaoClinica = aiEvolucaoClinica.replace(
+                /(^|\n)([^\n]*\bdiurese\b[^\n]*)/i,
+                (m, sep, linha) => {
+                  // Já contém "Em TRS" em qualquer posição → só normaliza a caixa
+                  if (/em\s+trs/i.test(linha)) {
+                    const normalizada = linha.replace(
+                      /(em\s+trs\s*[,:;-]?\s*)(\S)/i,
+                      (_, pre, letra) => `${pre}${letra.toLowerCase()}`
+                    );
+                    return `${sep}${normalizada}`;
+                  }
+                  // Não tem o prefixo → acrescenta, com minúscula no início
+                  const limpa = linha.replace(/^\s+/, '');
+                  const min = limpa.charAt(0).toLowerCase() + limpa.slice(1);
+                  return `${sep}Em TRS, ${min}`;
+                }
+              );
+            }
 
             // ---------- GARANTIA DETERMINÍSTICA DA GLICEMIA ----------
             // A IA pode omitir a frase de glicemia mesmo recebendo o dado no prompt
