@@ -436,10 +436,6 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
 
   const patientsRef = useRef(patients);
   useEffect(() => { patientsRef.current = patients; });
-  // console para achar bed_0
-  useEffect(() => {
-    console.table((patients || []).map(p => ({ id: p?.id, leito: p?.leito, nome: p?.nome?.slice(0, 18) })));
-  }, [patients]);
 
   const [modalGasometria, setModalGasometria] = useState({ isOpen: false, cartuchos: 0, cartuchosLactato: 0, selecionados: [] });
 
@@ -1808,8 +1804,15 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
   const metasCacheRef = useRef({});      // `${pacienteId}|${dia}` -> metas
   const metasPendentesRef = useRef({});  // `${pacienteId}|${dia}` -> { json, expiraEm }
 
-  const docIdDoPaciente = (pacienteId) =>
-    `bed_${String(pacienteId ?? '').replace(/bed_/g, '')}`;
+  const docIdDoPaciente = (pacienteId) => {
+    const limpo = normalizarIdLeito(pacienteId);
+    if (!/^\d+$/.test(limpo) || limpo === '0') {
+      console.error('[BED0-TRAP] id inválido recebido em salvarMetasDia:', pacienteId,
+        '\n', new Error().stack);
+      return 'bed_1';   // não grava em bed_0; cai no leito 1 só para não derrubar a sessão
+    }
+    return `bed_${limpo}`;
+  };
 
   const salvarMetasDia = async (pacienteId, listaMetas, dia = dataISO) => {
     const metas = Array.isArray(listaMetas) ? listaMetas : [];
@@ -1873,35 +1876,46 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     ));
 
     if (!paciente) {
-    console.log('[METAS] id', {
-      pacienteId,
-      alvo,
-      achouId: paciente.id,
-      achouLeito: paciente.leito,
-      doc: docIdDoPaciente(paciente.id ?? pacienteId),
-      chave: chaveMetasDia(paciente.id ?? pacienteId, dia)
-    });
       console.warn("[SYS4U] Paciente não encontrado para atualizar metas:", pacienteId,
         "| ids no ref:", lista.map(p => p?.id ?? p?.leito));
       return;
     }
 
-    const chave = chaveMetasDia(paciente.id ?? pacienteId, dia);
+    // ─── ID CANÔNICO DO LEITO ───────────────────────────────────────
+    // `paciente.id` pode ser 0 (número): é o registro-padrão de
+    // defaultPatient(i), carregado antes do snapshot do Firestore.
+    // Nunca gravar nele: gerava "bed_0" e a chave "0|dia" (que não casa
+    // com "1|dia" do listener anti-eco).
+    const idValido = (v) => {
+      const n = normalizarIdLeito(v);
+      return /^\d+$/.test(n) && n !== '0' ? n : null;
+    };
+
+    const idDoLeito = idValido(paciente.leito) || idValido(paciente.id) || idValido(pacienteId);
+
+    // Placeholder (id sem número de leito válido) → ignora. Quando o
+    // snapshot chegar, o paciente real (id: "bed_1") dispara de novo.
+    if (!idDoLeito || idValido(paciente.id) === null) {
+      console.warn('[SYS4U] Registro-padrão sem id de leito — metas ignoradas até o snapshot:', {
+        pacienteId, id: paciente.id, leito: paciente.leito
+      });
+      return;
+    }
+
+    const chave = chaveMetasDia(idDoLeito, dia);
     const atuais = metasCacheRef.current[chave]
       ?? paciente.visita?.[dia]?.metas
       ?? [];
 
     const novasMetas = typeof updater === 'function' ? updater(atuais) : updater;
 
-    // Nada mudou → NÃO grava. Sem isto, uma sugestão que já existe (updater
-    // devolve a mesma lista) regrava uma versão antiga por cima do banco.
     if (novasMetas === atuais) return;
 
     metasCacheRef.current[chave] = novasMetas;
 
     setPatients(prev => prev.map(p => {
       if (!p) return p;
-      const bate = normalizarIdLeito(p.id) === alvo || normalizarIdLeito(p.leito) === alvo;
+      const bate = normalizarIdLeito(p.leito) === idDoLeito || normalizarIdLeito(p.id) === idDoLeito;
       if (!bate) return p;
       const visita = p.visita || {};
       return {
@@ -1910,7 +1924,7 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
       };
     }));
 
-    salvarMetasDia(paciente.id ?? pacienteId, novasMetas, dia);
+    salvarMetasDia(idDoLeito, novasMetas, dia);
   };
 
   // Atalho para o dia de hoje — mantém a assinatura que o useMetasDia já usa.

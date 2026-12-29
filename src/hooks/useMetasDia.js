@@ -45,14 +45,6 @@ export const useMetasDia = ({ currentPatient, updateP, atualizarMetasPaciente, u
       if (m?.status === 'rejeitada' && m.origem && !atuais[m.origem]) faltam[m.origem] = dataISO;
     });
     if (!Object.keys(faltam).length) return;
-console.log('[METAS-ID]', {
-  idRecebido: id,                 // ou pacienteId, conforme a variável da linha
-  docId: `bed_${String(id).replace(/bed_/g, '')}`,
-  temCurrentPatient: !!currentPatient,
-  idPaciente: currentPatient?.id,
-  leito: currentPatient?.leito,
-  stack: new Error().stack.split('\n').slice(1, 4).join(' | ')
-});
     setDoc(
       doc(db, 'leitos_uti', `bed_${String(id).replace(/bed_/g, '')}`),
       { visita: { [dataISO]: { metasRejeitadas: faltam } } },
@@ -65,14 +57,6 @@ console.log('[METAS-ID]', {
   const gravarMetasNoFirestore = (lista) => {
     const id = currentPatient?.id;
     if (!db || !id) return;
-console.log('[METAS-ID]', {
-  idRecebido: id,                 // ou pacienteId, conforme a variável da linha
-  docId: `bed_${String(id).replace(/bed_/g, '')}`,
-  temCurrentPatient: !!currentPatient,
-  idPaciente: currentPatient?.id,
-  leito: currentPatient?.leito,
-  stack: new Error().stack.split('\n').slice(1, 4).join(' | ')
-});
     setDoc(
       doc(db, 'leitos_uti', `bed_${String(id).replace(/bed_/g, '')}`),
       { visita: { [dataISO]: { metas: lista } } },
@@ -192,14 +176,6 @@ console.log('[METAS-ID]', {
 
     // Fallback: grava só o dia de ontem, sem regravar o documento inteiro.
     const metasDeOntem = currentPatient?.visita?.[dataOntem]?.metas || [];
-console.log('[METAS-ID]', {
-  idRecebido: id,                 // ou pacienteId, conforme a variável da linha
-  docId: `bed_${String(id).replace(/bed_/g, '')}`,
-  temCurrentPatient: !!currentPatient,
-  idPaciente: currentPatient?.id,
-  leito: currentPatient?.leito,
-  stack: new Error().stack.split('\n').slice(1, 4).join(' | ')
-});
     setDoc(
       doc(db, 'leitos_uti', `bed_${String(pacienteId).replace(/bed_/g, '')}`),
       { visita: { [dataOntem]: { metas: aplicar(metasDeOntem) } } },
