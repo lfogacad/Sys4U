@@ -436,6 +436,10 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
 
   const patientsRef = useRef(patients);
   useEffect(() => { patientsRef.current = patients; });
+  // console para achar bed_0
+  useEffect(() => {
+    console.table((patients || []).map(p => ({ id: p?.id, leito: p?.leito, nome: p?.nome?.slice(0, 18) })));
+  }, [patients]);
 
   const [modalGasometria, setModalGasometria] = useState({ isOpen: false, cartuchos: 0, cartuchosLactato: 0, selecionados: [] });
 
@@ -1869,6 +1873,14 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     ));
 
     if (!paciente) {
+    console.log('[METAS] id', {
+      pacienteId,
+      alvo,
+      achouId: paciente.id,
+      achouLeito: paciente.leito,
+      doc: docIdDoPaciente(paciente.id ?? pacienteId),
+      chave: chaveMetasDia(paciente.id ?? pacienteId, dia)
+    });
       console.warn("[SYS4U] Paciente não encontrado para atualizar metas:", pacienteId,
         "| ids no ref:", lista.map(p => p?.id ?? p?.leito));
       return;
