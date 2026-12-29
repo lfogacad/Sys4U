@@ -31,8 +31,7 @@ const MedicalDashboard = ({
   handleBlurSave,
   clearDate,
   toggleArrayItem,
-  aiEvolution,
-  setAiEvolution,
+  erroEvolucaoIA,
   copyToClipboardFallback,
   abrirChecklistEvolucao,
   isGeneratingAI,
@@ -73,6 +72,9 @@ const MedicalDashboard = ({
       setHistoriaLocal(currentPatient.historiaClinica || "");
     }
   }, [currentPatient?.id, currentPatient?.leito, currentPatient?.historiaClinica]);
+
+  // Evolução da IA é por paciente: mora em medical.evolucaoIA do documento do leito
+  const aiEvolution = currentPatient?.medical?.evolucaoIA || "";
 
   const handleHistoriaChange = (e) => {
     const v = e.target.value;
@@ -748,7 +750,6 @@ const diureseStats = typeof analyzeOliguriaForSOFA === 'function' ? analyzeOligu
                 onClick={(e) => {
                   e.preventDefault();
                   copyToClipboardFallback(aiEvolution);
-                  // Auditando a cópia do texto
                   handleBlurSave("Médico: Copiou Evolução da IA");
                 }}
                 className="flex items-center gap-1 bg-white border border-indigo-200 text-indigo-700 px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm hover:bg-indigo-50 transition"
@@ -768,12 +769,16 @@ const diureseStats = typeof analyzeOliguriaForSOFA === 'function' ? analyzeOligu
             </button>
           </div>
         </div>
+
+        {erroEvolucaoIA && (
+          <p className="text-xs text-red-600 font-bold mb-2">{erroEvolucaoIA}</p>
+        )}
+
         {aiEvolution && (
           <textarea
             className="w-full bg-indigo-50/50 p-3 rounded-lg border border-indigo-100 text-sm text-slate-700 min-h-[150px] outline-none focus:ring-2 focus:ring-indigo-400 resize-y"
             value={aiEvolution}
-            onChange={(e) => setAiEvolution(e.target.value)}
-            // A IA não salva no firebase do paciente diretamente, mas auditamos a edição do campo
+            onChange={(e) => updateNested("medical", "evolucaoIA", e.target.value)}
             onBlur={() => handleBlurSave("Médico: Editou o campo de Evolução da IA")}
           />
         )}

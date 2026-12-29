@@ -399,7 +399,7 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
   const [isProcessingBulk, setIsProcessingBulk] = useState(false);
   const [pdfProcessingStatus, setPdfProcessingStatus] = useState("");
   const [isGeneratingAI, setIsGeneratingAI] = useState(false);
-  const [aiEvolution, setAiEvolution] = useState("");
+  const [erroEvolucaoIA, setErroEvolucaoIA] = useState("");
   const [showIndividualUploadModal, setShowIndividualUploadModal] = useState(false);
   const [pendingUploadData, setPendingUploadData] = useState(null);
   const [centerTab, setCenterTab] = useState(null);
@@ -498,6 +498,7 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
   const rawPatient = patients[activeTab] || defaultPatient(0);
   const currentPatient = ensureBHStructure(rawPatient);
   currentPatientRef.current = currentPatient;
+  const aiEvolution = currentPatient?.medical?.evolucaoIA || "";
   const displayedBH = viewingPreviousBH && currentPatient.bh_previous ? currentPatient.bh_previous : currentPatient.bh;
   const bhTotals = calculateTotals(displayedBH, currentPatient.nutri?.peso);
 
@@ -3656,7 +3657,10 @@ ${physioData.condutas || "Nenhuma conduta descrita."}`;
     }
   };
 
-const generateAIEvolution = async (dadosDoTimeout = null) => {
+  const generateAIEvolution = async (dadosDoTimeout = null) => {
+    const pacienteAlvo = currentPatient;          // snapshot: vale mesmo se trocar de leito
+    const pacienteGerandoId = pacienteAlvo?.id;
+    setErroEvolucaoIA("");
     setIsGeneratingAI(true);
     let success = false;
     let lastError = "Iniciando...";
@@ -3675,12 +3679,12 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       };
 
       // --- IDENTIFICAÇÃO DE GÊNERO ---
-      const isFem = currentPatient.sexo === 'F';
+      const isFem = pacienteAlvo.sexo === 'F';
       const sexoPaciente = isFem ? 'A paciente' : 'O paciente';
       const mantemSe = 'Mantém-se'; 
 
       // 1. SINAIS VITAIS (COM CONTAGEM DE EPISÓDIOS)
-      const vitals = currentPatient.bh?.vitals || {};
+      const vitals = pacienteAlvo.bh?.vitals || {};
       let tempMax = 0;
       let hasSpo2 = false;
 
@@ -3803,20 +3807,20 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       ], "", { prefixoSingular: "com", prefixoMultiplo: "com" });
 
       // 2. ESTADO GERAL E NEURO
-      const egSalvo = dadosDoTimeout?.estadoGeral || currentPatient.medical?.estadoGeral || "REG";
+      const egSalvo = dadosDoTimeout?.estadoGeral || pacienteAlvo.medical?.estadoGeral || "REG";
       const egExtenso = egSalvo === "BEG" ? "BEG" : (egSalvo === "MEG" ? "MEG" : "REG");
-      const sedacaoText = currentPatient.neuro?.sedacao ? (isFem ? "sedada" : "sedado") : "sem sedação";
-      const nivelConsciencia = currentPatient.medical?.nivelConsciencia || currentPatient.neuro?.nivelConsciencia || currentPatient.admissionData?.exameNeuro || "nível de consciência não informado";
+      const sedacaoText = pacienteAlvo.neuro?.sedacao ? (isFem ? "sedada" : "sedado") : "sem sedação";
+      const nivelConsciencia = pacienteAlvo.medical?.nivelConsciencia || pacienteAlvo.neuro?.nivelConsciencia || pacienteAlvo.admissionData?.exameNeuro || "nível de consciência não informado";
 
       // 👇 Lógica para omitir o Nível de Consciência se o paciente estiver sedado
-      const isSedado = currentPatient.neuro?.sedacao || nivelConsciencia.toUpperCase() === "SEDADO";
+      const isSedado = pacienteAlvo.neuro?.sedacao || nivelConsciencia.toUpperCase() === "SEDADO";
       const formatoObrigatorioLinha1 = isSedado 
         ? `${sexoPaciente} encontra-se em [ESTADO GERAL], [SEDAÇÃO], [SUPORTE RESPIRATÓRIO], [SPO2].`
         : `${sexoPaciente} encontra-se em [ESTADO GERAL], [NÍVEL DE CONSCIÊNCIA], [SEDAÇÃO], [SUPORTE RESPIRATÓRIO], [SPO2].`;
       const dadosConsciencia = isSedado ? "" : `- [NÍVEL DE CONSCIÊNCIA]: ${nivelConsciencia}\n      `;
 
       // 3. RESPIRATÓRIO
-      const suporte = currentPatient.physio?.suporte || "Ar ambiente";
+      const suporte = pacienteAlvo.physio?.suporte || "Ar ambiente";
       let suporteText = "";
       if (suporte === "VM") suporteText = "em VM por TOT";
       else if (suporte.toLowerCase() === "ar ambiente") suporteText = "em ar ambiente";
@@ -3824,19 +3828,19 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
 
       // FiO2: só mostra se NÃO estiver em VM
       const isVM = suporte === "VM";
-      const fio2Val = currentPatient.physio?.fiO2;
+      const fio2Val = pacienteAlvo.physio?.fiO2;
       const fio2Num = safeNum(fio2Val);
       const fio2Text = (!isVM && fio2Num > 0) ? ` em FiO2 de ${fio2Num}%` : "";
       const suporteFinal = `${suporteText}${fio2Text}`;
 
       // 4. HEMODINÂMICO 
-      const usaDVA = currentPatient.cardio?.dva === true; 
+      const usaDVA = pacienteAlvo.cardio?.dva === true; 
       let hemodinamicaStatus = usaDVA ? (isFem ? "Hemodinamicamente compensada" : "Hemodinamicamente compensado") : "Hemodinamicamente estável";
       
-      if (currentPatient.bh?.gains && typeof BH_HOURS !== 'undefined') {
+      if (pacienteAlvo.bh?.gains && typeof BH_HOURS !== 'undefined') {
         let noraVals = [];
         BH_HOURS.forEach(h => {
-          const v = currentPatient.bh.gains[h]?.["Noradrenalina"];
+          const v = pacienteAlvo.bh.gains[h]?.["Noradrenalina"];
           if (v) noraVals.push(safeNum(v));
         });
         if (noraVals.length >= 2) {
@@ -3854,17 +3858,17 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       const instavelHemodinamico = hemodinamicaStatus === "Hemodinamicamente instável";
       const paFinal = (instavelHemodinamico && paStatus === PA_NORMAL) ? "" : paStatus;
       // DVA: Noradrenalina sempre por último (padrão de leitura da evolução)
-      const drogasDVAOrdenadasEvo = [...(currentPatient.cardio?.drogasDVA || [])].sort((a, b) => {
+      const drogasDVAOrdenadasEvo = [...(pacienteAlvo.cardio?.drogasDVA || [])].sort((a, b) => {
         const ehNora = (d) => String(d || "").toLowerCase().includes("noradrenalina");
         return (ehNora(a) ? 1 : 0) - (ehNora(b) ? 1 : 0);
       });
       const dvaText = usaDVA ? `em uso de DVA (${drogasDVAOrdenadasEvo.join(", ")})` : "sem uso de DVA";
 
       // 5. RENAL 
-      const diureseNum = parseFloat(calculateDiurese12hMlKgH(currentPatient));
+      const diureseNum = parseFloat(calculateDiurese12hMlKgH(pacienteAlvo));
       const diureseStatus = (!isNaN(diureseNum) && diureseNum < 0.5) ? "Baixa diurese" : "Boa diurese";
       
-      const crclNum = parseFloat(calculateCreatinineClearance(currentPatient));
+      const crclNum = parseFloat(calculateCreatinineClearance(pacienteAlvo));
       let renalStatus = "sem cálculo de função renal";
       
       if (!isNaN(crclNum)) {
@@ -3883,9 +3887,9 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
         return n;
       };
 
-      let leucoVal = parseLeuco(currentPatient.labs?.today?.leuco);
-      if (!leucoVal) leucoVal = parseLeuco(currentPatient.labs?.yesterday?.leuco);
-      if (!leucoVal) leucoVal = parseLeuco(currentPatient.labs?.dayBefore?.leuco);
+      let leucoVal = parseLeuco(pacienteAlvo.labs?.today?.leuco);
+      if (!leucoVal) leucoVal = parseLeuco(pacienteAlvo.labs?.yesterday?.leuco);
+      if (!leucoVal) leucoVal = parseLeuco(pacienteAlvo.labs?.dayBefore?.leuco);
 
       let leucoStatus = "sem dados recentes de leucometria";
       if (leucoVal > 0) {
@@ -3896,7 +3900,7 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
         else leucoStatus = "com leucocitose importante";
       }
 
-      const atbValidado = dadosDoTimeout?.atbs || currentPatient.medical?.antibioticosTextoIA || "";
+      const atbValidado = dadosDoTimeout?.atbs || pacienteAlvo.medical?.antibioticosTextoIA || "";
       const atbsFinal = (!atbValidado || atbValidado.toLowerCase() === "nenhum") ? "sem uso de antibióticos ativos" : `em uso de ${atbValidado}`;
 
       // 7. GASTRO E DIETA
@@ -3941,12 +3945,12 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
 
       // Hoje = BH atual + madrugada (00-06) do bh_previous
       const perdaHoje = (perda) =>
-        temPerdaEmHoras(currentPatient.bh, perda, null) ||
-        temPerdaEmHoras(currentPatient.bh_previous, perda, EH_MADRUGADA);
+        temPerdaEmHoras(pacienteAlvo.bh, perda, null) ||
+        temPerdaEmHoras(pacienteAlvo.bh_previous, perda, EH_MADRUGADA);
 
       // Ontem = bh_previous EXCETO a madrugada
       const perdaOntem = (perda) =>
-        temPerdaEmHoras(currentPatient.bh_previous, perda, (h) => !EH_MADRUGADA(h));
+        temPerdaEmHoras(pacienteAlvo.bh_previous, perda, (h) => !EH_MADRUGADA(h));
 
       // ---------- EVACUAÇÃO: sempre expressa em dias decorridos ----------
       const evacNoBH = (bh, somenteMadrugada) => {
@@ -3960,7 +3964,7 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
       };
 
       const diasEvacNoHistorico = () => {
-        const hist = currentPatient.historico_bh;
+        const hist = pacienteAlvo.historico_bh;
         if (!Array.isArray(hist) || !hist.length) return null;
         let menor = null;
         for (const item of hist) {
@@ -3989,18 +3993,18 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
 
       let evacDias = null;
 
-      if (evacNoBH(currentPatient.bh, false)) {
+      if (evacNoBH(pacienteAlvo.bh, false)) {
         evacDias = 0;
-      } else if (evacNoBH(currentPatient.bh_previous, true)) {
+      } else if (evacNoBH(pacienteAlvo.bh_previous, true)) {
         evacDias = 0;
-      } else if (evacNoBH(currentPatient.bh_previous, false)) {
+      } else if (evacNoBH(pacienteAlvo.bh_previous, false)) {
         evacDias = 1;
       } else {
         const dHist = diasEvacNoHistorico();
         if (dHist !== null) {
           evacDias = dHist;
         } else {
-          const dataEvac = currentPatient.gastro?.dataUltimaEvacuacao;
+          const dataEvac = pacienteAlvo.gastro?.dataUltimaEvacuacao;
           if (dataEvac && typeof calculateEvacDays === "function") {
             const calc = calculateEvacDays(dataEvac);
             const n = parseInt(String(calc).replace(/\D/g, ""), 10);
@@ -4072,7 +4076,7 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
         return achados;
       };
 
-      const hgtHoras = coletarHGTPorHora(currentPatient.bh);
+      const hgtHoras = coletarHGTPorHora(pacienteAlvo.bh);
       const episodiosHipo = hgtHoras.filter((r) => r.valor < LIMIAR_HIPO).length;
       const episodiosHiper = hgtHoras.filter((r) => r.valor > LIMIAR_HIPER).length;
 
@@ -4144,7 +4148,7 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
         return `Dieta ${viaNormalizada}`;
       };
 
-      const viaDieta = formatarViaDieta(currentPatient.nutri);
+      const viaDieta = formatarViaDieta(pacienteAlvo.nutri);
 
       // 8. O PROMPT PARA A IA (APENAS O BLOCO DE EVOLUÇÃO)
       const promptText = `Você é um médico intensivista. Redija a evolução ESTRITAMENTE no formato exato fornecido abaixo.
@@ -4230,49 +4234,49 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
             // 🧠 CARIMBADOR AUTOMÁTICO: MONTAGEM DO DOCUMENTO FINAL COM ESTRUTURA FIXA
             // =========================================================================
             
-            const adm = currentPatient.admissionData || currentPatient.admissoes || {};
+            const adm = pacienteAlvo.admissionData || pacienteAlvo.admissoes || {};
             const origem = adm.origem || "Não informada";
             const historia = adm.historia || "Sem registro";
             const diagAgudos = adm.diagAgudos || "Sem registro";
             const hpp = adm.diagCronicos || "Sem registro";
             const medsHabituais = adm.medicamentos || "Sem registro";
             
-            const saps3Val = currentPatient.saps3?.lockedScore || currentPatient.saps3?.score || "N/A";
+            const saps3Val = pacienteAlvo.saps3?.lockedScore || pacienteAlvo.saps3?.score || "N/A";
             
             // Puxando Exame Físico (do Modal/Aba Médica)
-            const exGeral = currentPatient.medical?.exameGeral || "Bom estado geral.";
-            const exResp = currentPatient.medical?.exameAR || "Sem alterações relevantes.";
-            const exAcv = currentPatient.medical?.exameACV || "RCR em 2T, bulhas normofonéticas, sem sopros.";
-            const exAbd = currentPatient.medical?.exameABD || "Sem alterações relevantes.";
-            const exExt = currentPatient.medical?.exameExtremidades || "Sem alterações relevantes.";
+            const exGeral = pacienteAlvo.medical?.exameGeral || "Bom estado geral.";
+            const exResp = pacienteAlvo.medical?.exameAR || "Sem alterações relevantes.";
+            const exAcv = pacienteAlvo.medical?.exameACV || "RCR em 2T, bulhas normofonéticas, sem sopros.";
+            const exAbd = pacienteAlvo.medical?.exameABD || "Sem alterações relevantes.";
+            const exExt = pacienteAlvo.medical?.exameExtremidades || "Sem alterações relevantes.";
 
             // Puxando Exames e Conduta (Novos Campos)
-            const examesComp = currentPatient.medical?.examesComplementares || "Aguardando resultados / Sem exames descritos.";
-            const conduta = currentPatient.medical?.condutaPlano || "Mantidas condutas prévias. Monitoramento contínuo.";
-            const obsImportantes = currentPatient.medical?.observacoesImportantes || "Sem observações adicionais.";
+            const examesComp = pacienteAlvo.medical?.examesComplementares || "Aguardando resultados / Sem exames descritos.";
+            const conduta = pacienteAlvo.medical?.condutaPlano || "Mantidas condutas prévias. Monitoramento contínuo.";
+            const obsImportantes = pacienteAlvo.medical?.observacoesImportantes || "Sem observações adicionais.";
 
             // Formatando listas de Sedação e DVA
-            const sedacaoList = currentPatient.neuro?.sedacao && currentPatient.neuro?.drogasSedacao?.length > 0 
-              ? currentPatient.neuro.drogasSedacao.join(", ") 
+            const sedacaoList = pacienteAlvo.neuro?.sedacao && pacienteAlvo.neuro?.drogasSedacao?.length > 0 
+              ? pacienteAlvo.neuro.drogasSedacao.join(", ") 
               : "Sem uso de sedativos em bomba";
 
             // DVA: a Noradrenalina é sempre a ÚLTIMA da lista,
             // pois logo após ela é concatenada a dose (mcg/kg/min).
-            const drogasDVAOrdenadas = [...(currentPatient.cardio?.drogasDVA || [])].sort((a, b) => {
+            const drogasDVAOrdenadas = [...(pacienteAlvo.cardio?.drogasDVA || [])].sort((a, b) => {
               const ehNora = (d) => String(d || "").toLowerCase().includes("noradrenalina");
               const aNora = ehNora(a) ? 1 : 0;
               const bNora = ehNora(b) ? 1 : 0;
               return aNora - bNora;
             });
-            const dvaList = currentPatient.cardio?.dva && drogasDVAOrdenadas.length > 0 
+            const dvaList = pacienteAlvo.cardio?.dva && drogasDVAOrdenadas.length > 0 
               ? drogasDVAOrdenadas.join(", ") 
               : "Sem uso de drogas vasoativas";
             
             // Busca a dose mais recente de Noradrenalina no BH
             let noraDoseText = "";
-            const dvaDrugs = currentPatient.cardio?.drogasDVA || [];
+            const dvaDrugs = pacienteAlvo.cardio?.drogasDVA || [];
             if (dvaDrugs.includes("Noradrenalina")) {
-              const gains = currentPatient.bh?.gains || {};
+              const gains = pacienteAlvo.bh?.gains || {};
               const sortedHours = Object.keys(gains).sort().reverse();
               let noraMlHour = 0;
               for (const hora of sortedHours) {
@@ -4283,12 +4287,12 @@ const generateAIEvolution = async (dadosDoTimeout = null) => {
                 }
               }
               if (noraMlHour > 0) {
-                const dose = calculateNoraDose(currentPatient, noraMlHour);
+                const dose = calculateNoraDose(pacienteAlvo, noraMlHour);
                 if (dose) noraDoseText = ` (${dose} mcg/kg/min)`;
               }
             }
 
-            const neuro = currentPatient.neuro || {};
+            const neuro = pacienteAlvo.neuro || {};
             // Glasgow/RASS
             let glasgowRassLine = "";
             if (neuro?.sedacao) {
@@ -4362,11 +4366,14 @@ ${conduta}
             try {
               if (dadosDoTimeout?.culturaColetadaHoje && dadosDoTimeout?.culturasTipos?.length > 0) {
                 const { listaFinal, adicionadas, ignoradas } = inserirCulturasDoDia({
-                  listaAtual: currentPatient?.culturas?.lista || [],
+                  listaAtual: pacienteAlvo?.culturas?.lista || [],
                   tipos: dadosDoTimeout.culturasTipos,
                   outroDetalhe: dadosDoTimeout.culturaOutroDetalhe,
                   origem: 'evolucao'
                 });
+                if (currentPatient?.id === pacienteGerandoId) {
+                  updateNested("culturas", "lista", listaFinal);
+                }
                 if (adicionadas.length > 0) {
                   updateNested("culturas", "lista", listaFinal);
                 }
@@ -4378,7 +4385,22 @@ ${conduta}
               console.error("Erro ao registrar cultura:", ccihError);
             }
 
-            setAiEvolution(evolutionCompleta);
+            // ── Grava no PRÓPRIO paciente que pediu a geração ──
+            if (pacienteGerandoId) {
+              setPatients(prev => prev.map(p =>
+                p?.id === pacienteGerandoId
+                  ? { ...p, medical: { ...(p.medical || {}), evolucaoIA: evolutionCompleta } }
+                  : p
+              ));
+              try {
+                await updateDoc(doc(db, "leitos_uti", pacienteGerandoId), {
+                  "medical.evolucaoIA": evolutionCompleta
+                });
+              } catch (eGrava) {
+                console.error("[SYS4U] Falha ao gravar evolução IA:", eGrava);
+                setErroEvolucaoIA("Falha ao gravar a evolução no prontuário.");
+              }
+            }
             success = true;
             break;
           }
@@ -4390,7 +4412,7 @@ ${conduta}
       lastError = `Erro de Processamento: ${err.message}`;
     }
 
-    if (!success) setAiEvolution(`Erro ao gerar evolução: ${lastError}`);
+    if (!success) setErroEvolucaoIA(`Erro ao gerar evolução: ${lastError}`);
     setIsGeneratingAI(false);
   };
 
@@ -8122,8 +8144,7 @@ const userRole = userProfile?.role || userProfile?.perfil;
                         clearAntibiotic={clearAntibiotic}
                         abrirChecklistEvolucao={abrirEvolucaoInteligente}
                         isGeneratingAI={isGeneratingAI}
-                        aiEvolution={aiEvolution}
-                        setAiEvolution={setAiEvolution}
+                        erroEvolucaoIA={erroEvolucaoIA}
                         copyToClipboardFallback={copyToClipboardFallback}
                         handleNeuroSwitch={handleNeuroSwitch}
                         salvarHistoriaClinica={salvarHistoriaClinica}

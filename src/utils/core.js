@@ -852,7 +852,8 @@ export const defaultPatient = (id) => ({
     examesComplementares: "",
     condutaPlano: "",
     isolamentoContato: false,
-    motivoIsolamento: ""
+    motivoIsolamento: "",
+    evolucaoIA: ""
   },  
   antibiotics: [{ name: "", date: "" }, { name: "", date: "" }, { name: "", date: "" }],
   antibioticsHistory: [],
