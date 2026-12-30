@@ -126,6 +126,10 @@ const ModalDesignarLeitos = ({ isOpen, onClose, totalLeitos = 10, userProfile = 
   const [erro, setErro] = useState('');
   const [dadosMes, setDadosMes] = useState(null);
   const [grupos, setGrupos] = useState([]);
+  // ✏️ Edições manuais por leito (chave = número do leito).
+  // Sobrepõem o grupo apenas na exibição/salvamento — o grupo (sorteio)
+  // continua intacto, e editar o Leito 1 não mexe no Leito 2.
+  const [edicoesLeito, setEdicoesLeito] = useState({});
   const [salvando, setSalvando] = useState(false);
   const [salvoEm, setSalvoEm] = useState('');
   const [aviso, setAviso] = useState('');
@@ -162,10 +166,17 @@ const ModalDesignarLeitos = ({ isOpen, onClose, totalLeitos = 10, userProfile = 
             dia: normalizarTurno(g.dia),
             noite: normalizarTurno(g.noite),
           })));
+          setEdicoesLeito(
+            snapDes.data().leitosIndividuais &&
+            typeof snapDes.data().leitosIndividuais === 'object'
+              ? snapDes.data().leitosIndividuais
+              : {}
+          );
           if (snapDes.data().leitosTotal) setLeitosQtd(Number(snapDes.data().leitosTotal));
           setSalvoEm(snapDes.data().atualizadoEm || '');
         } else {
           setGrupos([]);
+          setEdicoesLeito({});
           setSalvoEm('');
         }
       } catch (e) {
@@ -314,6 +325,7 @@ const ModalDesignarLeitos = ({ isOpen, onClose, totalLeitos = 10, userProfile = 
     distribuir(nSo, 'noite');
 
     setGrupos(novos);
+    setEdicoesLeito({});   // novo sorteio = descarta edições manuais por leito
 
     const usados = new Set();
     novos.forEach((g) => {
@@ -333,64 +345,107 @@ const ModalDesignarLeitos = ({ isOpen, onClose, totalLeitos = 10, userProfile = 
     setAviso(partes.length ? partes.join(' — ') : 'Todos os técnicos do dia foram distribuídos.');
   };
 
-  // ---------- Edição manual ----------
-  const alterarTecnico = (idx, turno, pos, idTec) => {
+  // ---------- Edição manual (por leito) ----------
+  // Dados de trabalho de um leito: override manual se existir, senão o grupo.
+  const dadosDoLeito = (g, numLeito) => {
+    const ov = edicoesLeito[String(numLeito)];
+    return {
+      dia: Array.isArray(ov?.dia) ? ov.dia : (g.dia || []),
+      noite: Array.isArray(ov?.noite) ? ov.noite : (g.noite || []),
+    };
+  };
+
+  const salvarEdicaoLeito = (g, numLeito, patch) => {
+    setEdicoesLeito((prev) => {
+      const chave = String(numLeito);
+      const atual = prev[chave] || { dia: [...(g.dia || [])], noite: [...(g.noite || [])] };
+      return { ...prev, [chave]: { ...atual, ...patch } };
+    });
+  };
+
+  const alterarTecnico = (idx, numLeito, turno, pos, idTec) => {
     if (!podeEditar) return;
+    const g = grupos[idx];
+    if (!g) return;
     const tec = listaTecnicos.find((t) => t.id === idTec) || null;
-    setGrupos((prev) => prev.map((g, i) => {
-      if (i !== idx) return g;
-      const outro = turno === 'dia' ? 'noite' : 'dia';
-      const atual = [...g[turno]];
-      if (!tec) {
-        atual.splice(pos, 1);
-        return { ...g, [turno]: atual };
+    const { dia, noite } = dadosDoLeito(g, numLeito);
+    const lista = [...(turno === 'dia' ? dia : noite)];
+    if (!tec) lista.splice(pos, 1);
+    else lista[pos] = tec;
+    const patch = { [turno]: lista };
+    // DN continua ocupando os dois turnos — mas só DESTE leito.
+    if (tec && tec.sigla === 'DN') {
+      const outroTurno = turno === 'dia' ? 'noite' : 'dia';
+      const outra = [...(turno === 'dia' ? noite : dia)];
+      if (!outra.some((t) => t.id === tec.id)) {
+        outra.push(tec);
+        patch[outroTurno] = outra;
       }
-      atual[pos] = tec;
-      const novo = { ...g, [turno]: atual };
-      // DN permanece com os mesmos leitos por 24h
-      if (tec.sigla === 'DN' && !novo[outro].some((t) => t.id === tec.id)) {
-        novo[outro] = [...novo[outro], tec];
-      }
-      return novo;
-    }));
+    }
+    salvarEdicaoLeito(g, numLeito, patch);
   };
 
-  const removerTecnico = (idx, turno, pos) => {
+  const removerTecnico = (idx, numLeito, turno, pos) => {
     if (!podeEditar) return;
-    setGrupos((prev) => prev.map((g, i) => {
-      if (i !== idx) return g;
-      const tec = g[turno][pos];
-      const outro = turno === 'dia' ? 'noite' : 'dia';
-      const novo = { ...g, [turno]: g[turno].filter((_, j) => j !== pos) };
-      if (tec && tec.sigla === 'DN') novo[outro] = novo[outro].filter((t) => t.id !== tec.id);
-      return novo;
-    }));
+    const g = grupos[idx];
+    if (!g) return;
+    const { dia, noite } = dadosDoLeito(g, numLeito);
+    const lista = turno === 'dia' ? dia : noite;
+    const tec = lista[pos];
+    const patch = { [turno]: lista.filter((_, j) => j !== pos) };
+    if (tec && tec.sigla === 'DN') {
+      const outroTurno = turno === 'dia' ? 'noite' : 'dia';
+      const outra = turno === 'dia' ? noite : dia;
+      patch[outroTurno] = outra.filter((t) => t.id !== tec.id);
+    }
+    salvarEdicaoLeito(g, numLeito, patch);
   };
 
-  const adicionarTecnico = (idx, turno) => {
+  const adicionarTecnico = (idx, numLeito, turno) => {
     if (!podeEditar) return;
-    setGrupos((prev) => prev.map((g, i) =>
-      i === idx ? { ...g, [turno]: [...g[turno], { ...TEC_PENDENTE }] } : g
-    ));
+    const g = grupos[idx];
+    if (!g) return;
+    const { dia, noite } = dadosDoLeito(g, numLeito);
+    const lista = [...(turno === 'dia' ? dia : noite), { ...TEC_PENDENTE }];
+    salvarEdicaoLeito(g, numLeito, { [turno]: lista });
   };
 
   // ---------- Salvar ----------
   const salvar = async () => {
     if (!podeEditar) return;
+    const paraSalvar = (t) => ({
+      id: t.id, nome: t.nome, matricula: t.matricula || '', sigla: t.sigla,
+    });
+
+    // Base (sorteio) — mantida para não quebrar quem já lê `grupos`
     const limpo = grupos.map((g) => ({
       leitos: g.leitos,
       dia: (g.dia || []).filter((t) => t && t.id),
       noite: (g.noite || []).filter((t) => t && t.id),
     }));
-    if (!limpo.length || limpo.every((g) => !g.dia.length && !g.noite.length)) {
+
+    // Resolvido por leito = grupo + edições manuais
+    const leitosIndividuais = {};
+    grupos.forEach((g, idx) => {
+      (g.leitos || []).forEach((n) => {
+        const { dia, noite } = dadosDoLeito(g, n);
+        leitosIndividuais[String(n)] = {
+          grupo: idx + 1,
+          dia: dia.filter((t) => t && t.id).map(paraSalvar),
+          noite: noite.filter((t) => t && t.id).map(paraSalvar),
+        };
+      });
+    });
+
+    const algumTecnico = Object.values(leitosIndividuais)
+      .some((l) => l.dia.length || l.noite.length);
+    if (!limpo.length || !algumTecnico) {
       setAviso('Gere a designação antes de salvar.');
       return;
     }
+
     setSalvando(true);
     setAviso('');
-    const paraSalvar = (t) => ({
-      id: t.id, nome: t.nome, matricula: t.matricula || '', sigla: t.sigla,
-    });
     try {
       const payload = {
         data: dataISO,
@@ -403,6 +458,7 @@ const ModalDesignarLeitos = ({ isOpen, onClose, totalLeitos = 10, userProfile = 
           dia: g.dia.map(paraSalvar),
           noite: g.noite.map(paraSalvar),
         })),
+        leitosIndividuais,
         atualizadoEm: new Date().toISOString(),
         atualizadoPor: perfilNome,
       };
@@ -418,8 +474,8 @@ const ModalDesignarLeitos = ({ isOpen, onClose, totalLeitos = 10, userProfile = 
 
   if (!isOpen) return null;
 
-  const renderTurno = (g, idx, turno) => {
-    const lista = g[turno] || [];
+  const renderTurno = (g, idx, numLeito, turno) => {
+    const lista = dadosDoLeito(g, numLeito)[turno] || [];
     const ehDia = turno === 'dia';
     const reais = lista.filter((t) => t.id).length;
     return (
@@ -430,31 +486,25 @@ const ModalDesignarLeitos = ({ isOpen, onClose, totalLeitos = 10, userProfile = 
         </p>
         <div className="space-y-1">
           {lista.map((tec, j) => (
-            <div key={`${turno}-${idx}-${j}-${tec.id || 'novo'}`} className="flex items-center gap-1">
+            <div key={`${turno}-${numLeito}-${j}-${tec.id || 'novo'}`} className="flex items-center gap-1">
               <select
                 value={tec.id || ''}
                 disabled={!podeEditar}
-                onChange={(e) => alterarTecnico(idx, turno, j, e.target.value)}
+                onChange={(e) => alterarTecnico(idx, numLeito, turno, j, e.target.value)}
                 className="flex-1 min-w-0 p-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-500 disabled:bg-slate-100 disabled:text-slate-500"
               >
                 <option value="">— vazio —</option>
-                {/* Se o técnico sorteado não estiver na lista (registro de outro dia),
-                    mostra o nome dele mesmo assim — senão o select pinta vazio. */}
                 {tec.id && !listaTecnicos.some((t) => t.id === tec.id) && (
-                  <option value={tec.id}>
-                    {tec.nome}{tec.matricula ? ` (${tec.matricula})` : ''}{tec.sigla ? ` · ${tec.sigla}` : ''}
-                  </option>
+                  <option value={tec.id}>{tec.nome}</option>
                 )}
                 {listaTecnicos.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.nome}{t.matricula ? ` (${t.matricula})` : ''}{t.sigla ? ` · ${t.sigla}` : ''}
-                  </option>
+                  <option key={t.id} value={t.id}>{t.nome}</option>
                 ))}
               </select>
               {podeEditar && lista.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => removerTecnico(idx, turno, j)}
+                  onClick={() => removerTecnico(idx, numLeito, turno, j)}
                   className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors shrink-0"
                   title="Remover deste turno"
                 >
@@ -466,7 +516,7 @@ const ModalDesignarLeitos = ({ isOpen, onClose, totalLeitos = 10, userProfile = 
           {podeEditar && (
             <button
               type="button"
-              onClick={() => adicionarTecnico(idx, turno)}
+              onClick={() => adicionarTecnico(idx, numLeito, turno)}
               className="w-full py-1 text-[10px] font-bold text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg border border-dashed border-slate-300 flex items-center justify-center gap-1 transition-colors"
             >
               <Plus size={11} /> adicionar técnico
@@ -586,22 +636,21 @@ const ModalDesignarLeitos = ({ isOpen, onClose, totalLeitos = 10, userProfile = 
             </div>
           )}
 
-          {!carregando && grupos.map((g, idx) => (
-            <div key={idx} className="border border-slate-200 rounded-xl overflow-hidden">
-              <div className="bg-slate-100 px-3 py-1.5 flex justify-between items-center">
-                <span className="text-[11px] font-black text-slate-700 uppercase tracking-wide">
-                  Grupo {idx + 1}
-                </span>
-                <span className="text-[11px] font-bold text-indigo-700">
-                  Leito{g.leitos.length > 1 ? 's' : ''} {g.leitos.join(' e ')}
-                </span>
+          {!carregando && grupos.flatMap((g, idx) =>
+            (g.leitos || []).map((numLeito) => (
+              <div key={`${idx}-${numLeito}`} className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="bg-slate-100 px-3 py-1.5 flex justify-between items-center">
+                  <span className="text-[11px] font-black text-slate-700 uppercase tracking-wide">
+                    Leito {numLeito}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2">
+                  {renderTurno(g, idx, numLeito, 'dia')}
+                  {renderTurno(g, idx, numLeito, 'noite')}
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2">
-                {renderTurno(g, idx, 'dia')}
-                {renderTurno(g, idx, 'noite')}
-              </div>
-            </div>
-          ))}
+            ))
+          )}
 
           {aviso && (
             <div className={`rounded-lg p-2 text-[11px] font-bold flex items-start gap-1.5 ${
