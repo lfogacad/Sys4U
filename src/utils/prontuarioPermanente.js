@@ -1,0 +1,145 @@
+// =============================================================
+// PRONTUÁRIO PERMANENTE DO PACIENTE (por CPF)
+// Dados que precisam sobreviver à internação e voltar na readmissão.
+// Fase 1: alertas (subcoleção pacientes/{id}/alertas).
+// =============================================================
+import {
+  collection, doc, getDoc, getDocs, query, where, onSnapshot,
+  setDoc, updateDoc, serverTimestamp
+} from 'firebase/firestore';
+import { db } from '../config/firebase';
+
+const COLECAO_PACIENTES = 'pacientes';
+const SUB_ALERTAS = 'alertas';
+
+// pacientes.cpf é gravado SÓ com dígitos; leitos_uti/fila usam CPF com máscara.
+export const cpfDigitos = (v) => String(v ?? '').replace(/\D/g, '');
+
+// Acha o documento permanente do paciente pelo CPF.
+export const acharPacientePorCpf = async (cpf) => {
+  const digitos = cpfDigitos(cpf);
+  if (digitos.length !== 11) return null;
+  const snap = await getDocs(
+    query(collection(db, COLECAO_PACIENTES), where('cpf', '==', digitos))
+  );
+  if (snap.empty) return null;
+  return { id: snap.docs[0].id, ...snap.docs[0].data() };
+};
+
+// Escuta os alertas ATIVOS do paciente em tempo real.
+export const ouvirAlertasPaciente = (pacienteDocId, cb, onErro) => {
+  if (!pacienteDocId) { cb([]); return () => {}; }
+  const ref = collection(db, COLECAO_PACIENTES, pacienteDocId, SUB_ALERTAS);
+  return onSnapshot(ref, (snap) => {
+    const lista = [];
+    snap.forEach(d => {
+      const a = d.data();
+      if (a?.ativo === false) return;     // resolvido fica no histórico
+      lista.push({ id: d.id, ...a });
+    });
+    lista.sort((a, b) => (b.dataCriacao?.seconds || 0) - (a.dataCriacao?.seconds || 0));
+    cb(lista);
+  }, onErro);
+};
+
+// Cria um alerta novo (modal da UTI).
+export const adicionarAlertaPaciente = async ({ pacienteDocId, texto, userProfile, origem }) => {
+  const limpo = String(texto || '').trim();
+  if (!pacienteDocId || !limpo) return null;
+  const ref = doc(collection(db, COLECAO_PACIENTES, pacienteDocId, SUB_ALERTAS));
+  await setDoc(ref, {
+    texto: limpo,
+    ativo: true,
+    origem: origem || 'uti',
+    criadoPor: userProfile?.nome || 'Usuário',
+    perfil: userProfile?.perfil || '',
+    dataCriacao: serverTimestamp()
+  });
+  return ref.id;
+};
+
+// Resolve (não apaga). Se for o alerta de alergias, limpa o espelho.
+export const resolverAlertaPaciente = async (pacienteDocId, alertaId, userProfile) => {
+  await updateDoc(doc(db, COLECAO_PACIENTES, pacienteDocId, SUB_ALERTAS, alertaId), {
+    ativo: false,
+    resolvidoPor: userProfile?.nome || 'Usuário',
+    dataResolucao: serverTimestamp()
+  });
+  if (alertaId === 'alergias') {
+    await setDoc(doc(db, COLECAO_PACIENTES, pacienteDocId), { alergias: '' }, { merge: true });
+  }
+};
+
+// Campo "Alergias Relatadas" da recepção → alerta de id fixo 'alergias'.
+// Texto preenchido = ativo true; em branco = ativo false.
+export const sincronizarAlergiasPaciente = async ({ pacienteDocId, textoAlergias, userProfile }) => {
+  const limpo = String(textoAlergias || '').trim();
+  await setDoc(doc(db, COLECAO_PACIENTES, pacienteDocId), { alergias: limpo }, { merge: true });
+  await setDoc(
+    doc(db, COLECAO_PACIENTES, pacienteDocId, SUB_ALERTAS, 'alergias'),
+    {
+      texto: limpo,
+      ativo: limpo !== '',
+      origem: 'recepcao',
+      criadoPor: userProfile?.nome || 'Usuário',
+      perfil: userProfile?.perfil || '',
+      dataCriacao: serverTimestamp()
+    },
+    { merge: true }
+  );
+};
+
+// (opcional, rodar UMA vez) copia os alertas antigos de alertas_leito.
+export const migrarAlertasLeitoLegado = async () => {
+  const snap = await getDocs(collection(db, 'alertas_leito'));
+  const cachePac = new Map();
+  let migrados = 0, ignorados = 0;
+  for (const d of snap.docs) {
+    const a = d.data();
+    const digitos = cpfDigitos(a.cpf);
+    if (!digitos) { ignorados++; continue; }
+    if (!cachePac.has(digitos)) cachePac.set(digitos, await acharPacientePorCpf(digitos));
+    const pac = cachePac.get(digitos);
+    if (!pac?.id) { ignorados++; continue; }
+    const atuais = await getDocs(collection(db, COLECAO_PACIENTES, pac.id, SUB_ALERTAS));
+    const normaliza = (t) => String(t || '').trim().toUpperCase();
+    const jaExiste = atuais.docs.some(x => normaliza(x.data()?.texto) === normaliza(a.texto));
+    if (jaExiste) { ignorados++; continue; }
+    await setDoc(doc(collection(db, COLECAO_PACIENTES, pac.id, SUB_ALERTAS)), {
+      texto: String(a.texto || '').trim(),
+      ativo: a.ativo !== false,
+      origem: 'uti',
+      criadoPor: a.criadoPor || '',
+      perfil: a.perfil || '',
+      dataCriacao: a.dataCriacao || serverTimestamp(),
+      migradoDe: d.id
+    });
+    migrados++;
+  }
+  console.log('[MIGRAÇÃO ALERTAS]', { migrados, ignorados, total: snap.size });
+  return { migrados, ignorados };
+};
+
+// =============================================================
+// FASE 2 — MUC (Medicamentos de Uso Habitual)
+// Fonte única: pacientes/{docId}.medicamentosUsoHabitual
+// =============================================================
+export const lerMedicamentosUsoHabitual = async (pacienteDocId) => {
+  if (!pacienteDocId) return '';
+  const snap = await getDoc(doc(db, COLECAO_PACIENTES, pacienteDocId));
+  return snap.exists() ? String(snap.data().medicamentosUsoHabitual || '') : '';
+};
+
+export const salvarMedicamentosUsoHabitual = async (pacienteDocId, texto, userProfile) => {
+  if (!pacienteDocId) return false;
+  await setDoc(
+    doc(db, COLECAO_PACIENTES, pacienteDocId),
+    {
+      medicamentosUsoHabitual: String(texto || '').trim(),
+      atualizadoPor: userProfile?.nome || 'Usuário',
+      dataAtualizacao: serverTimestamp()
+    },
+    { merge: true }
+  );
+  return true;
+};

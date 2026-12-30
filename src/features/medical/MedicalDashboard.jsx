@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { setDoc, doc } from 'firebase/firestore';
+import { setDoc, doc, collection, getDocs, query, where, serverTimestamp } from 'firebase/firestore';
+import { db } from '../../config/firebase';
 import { AlertCircle, Edit3, X, Sparkles, PlusCircle, ClipboardCheck, Loader2, Plus, FileText, Activity, ChevronDown, 
          ChevronRight, HeartPulse, Brain, Clock, Pill, CheckCircle, CheckCircle2, FlaskConical } from 'lucide-react';
 import { BH_HOURS, OPCOES_DVA, GLASGOW_AO, GLASGOW_RV, GLASGOW_RM, RASS_OPTS, OPCOES_SEDATIVOS } from '../../constants/clinicalLists';
@@ -72,6 +73,78 @@ const MedicalDashboard = ({
       setHistoriaLocal(currentPatient.historiaClinica || "");
     }
   }, [currentPatient?.id, currentPatient?.leito, currentPatient?.historiaClinica]);
+
+  // MUC — campo independente dentro da História Clínica.
+  // Fonte: pacientes/{docId}.medicamentosUsoHabitual (não toca admissionData).
+  const [mucLocal, setMucLocal] = useState("");
+  const mucTimer = useRef(null);
+  const mucPacienteRef = useRef(null);
+
+  const mucCpfRef = useRef(null);
+
+  useEffect(() => {
+    let ativo = true;
+    clearTimeout(mucTimer.current);
+    mucPacienteRef.current = null;
+    const cpfBruto = currentPatient?.cpf || currentPatient?.admissionData?.cpf || "";
+    const cpf = String(cpfBruto).replace(/\D/g, '');
+    if (cpf !== mucCpfRef.current) {
+      mucCpfRef.current = cpf;
+      setMucLocal("");                     // só limpa ao trocar de paciente
+    }
+    if (!cpf) {
+      console.warn('[SYS4U][MUC] Paciente sem CPF no leito nem na admissão — campo MUC não será carregado.');
+      return;
+    }
+    (async () => {
+      try {
+        const snap = await getDocs(query(collection(db, 'pacientes'), where('cpf', '==', cpf)));
+        if (!ativo) return;
+        if (snap.empty) {
+          console.warn('[SYS4U][MUC] Nenhum documento em "pacientes" para o CPF', cpf);
+          return;
+        }
+        mucPacienteRef.current = snap.docs[0].id;
+        const valor = String(snap.docs[0].data().medicamentosUsoHabitual || '');
+        console.log('[SYS4U][MUC] Carregado:', { pacienteDocId: snap.docs[0].id, valor });
+        setMucLocal(valor);
+      } catch (e) {
+        console.warn('[SYS4U] Falha ao ler MUC:', e);
+      }
+    })();
+    return () => { ativo = false; };
+  }, [
+    currentPatient?.cpf,
+    currentPatient?.admissionData?.cpf,
+    currentPatient?.idInternacao,
+    currentPatient?.dataInternacao
+  ]);
+
+  const salvarMuc = async (valor) => {
+    const docId = mucPacienteRef.current;
+    if (!docId) return;
+    try {
+      await setDoc(doc(db, 'pacientes', docId), {
+        medicamentosUsoHabitual: String(valor || '').trim(),
+        atualizadoPor: userProfile?.nome || 'Usuário',
+        dataAtualizacao: serverTimestamp()
+      }, { merge: true });
+    } catch (e) {
+      console.warn('[SYS4U] Erro ao salvar MUC:', e);
+    }
+  };
+
+  const handleMucChange = (e) => {
+    const v = e.target.value;
+    setMucLocal(v);
+    clearTimeout(mucTimer.current);
+    mucTimer.current = setTimeout(() => salvarMuc(v), 800);
+  };
+
+  const handleMucBlur = () => {
+    clearTimeout(mucTimer.current);
+    salvarMuc(mucLocal);
+  };
 
   // Evolução da IA é por paciente: mora em medical.evolucaoIA do documento do leito
   const aiEvolution = currentPatient?.medical?.evolucaoIA || "";
@@ -359,6 +432,18 @@ const diureseStats = typeof analyzeOliguriaForSOFA === 'function' ? analyzeOligu
               className="w-full p-3 border border-slate-200 rounded-lg h-32 text-sm bg-white outline-none focus:ring-2 focus:ring-teal-100 resize-none shadow-inner" 
               placeholder="Digite a história clínica detalhada do paciente..." 
             />
+            <div className="mt-3">
+              <label className="block text-xs font-bold text-slate-500 uppercase mb-1">
+                Medicamentos de Uso Habitual
+              </label>
+              <textarea
+                value={mucLocal}
+                onChange={handleMucChange}
+                onBlur={handleMucBlur}
+                className="w-full p-3 border border-slate-200 rounded-lg h-20 text-sm bg-white outline-none focus:ring-2 focus:ring-teal-100 resize-none shadow-inner"
+                placeholder="Medicamentos em uso contínuo antes da internação..."
+              />
+            </div>
           </div>
         )}
       </div>

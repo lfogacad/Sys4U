@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { UserPlus, X, Activity, Stethoscope, FileText, Lock } from 'lucide-react';
 import { GLASGOW_AO, GLASGOW_RV, GLASGOW_RM, RASS_OPTS, OPCOES_DVA, OPCOES_SEDATIVOS } from '../../constants/clinicalLists';
+import { acharPacientePorCpf, lerMedicamentosUsoHabitual } from '../../utils/prontuarioPermanente';
 
 const MedicalAdmissionModal = ({
   showAdmissionModal,
@@ -10,8 +11,34 @@ const MedicalAdmissionModal = ({
   setAdmissionData,
   toggleSAPSComorbidade,
   handleFinalizeAdmission,
-  isReadOnly // <-- NOVA PROP: O Cofre
+  cpfPaciente,
+  isReadOnly
 }) => {
+
+  // Readmissão: traz o MUC do prontuário permanente para o campo da admissão.
+  // Só preenche se o campo estiver vazio — nunca sobrescreve digitação.
+  useEffect(() => {
+    if (!showAdmissionModal || isReadOnly) return;
+    const cpfDig = String(cpfPaciente || admissionData.cpf || '').replace(/\D/g, '');
+    if (!cpfDig) return;
+    if (String(admissionData.medicamentos || '').trim()) return;
+    let ativo = true;
+    (async () => {
+      try {
+        const pac = await acharPacientePorCpf(cpfDig);
+        if (!ativo || !pac?.id) return;
+        const muc = await lerMedicamentosUsoHabitual(pac.id);
+        if (!ativo || !muc) return;
+        setAdmissionData(prev => (
+          String(prev?.medicamentos || '').trim() ? prev : { ...prev, medicamentos: muc }
+        ));
+      } catch (e) {
+        console.warn('[SYS4U] Falha ao pré-carregar MUC do paciente:', e);
+      }
+    })();
+    return () => { ativo = false; };
+  }, [showAdmissionModal, isReadOnly, cpfPaciente, admissionData.cpf]);
+
   if (!showAdmissionModal) return null;
 
   // ============================================================

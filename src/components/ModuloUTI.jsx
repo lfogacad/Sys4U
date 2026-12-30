@@ -29,6 +29,11 @@ import {
 } from '../utils/metasAcoes';
 import { inserirCulturasDoDia } from '../utils/culturasAcoes';
 import {
+  cpfDigitos, acharPacientePorCpf, ouvirAlertasPaciente,
+  adicionarAlertaPaciente, resolverAlertaPaciente,
+  salvarMedicamentosUsoHabitual, lerMedicamentosUsoHabitual
+} from '../utils/prontuarioPermanente';
+import {
   EXAM_ROWS,
   BH_HOURS,
   BRADEN_OPTIONS,
@@ -518,6 +523,7 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
   const [isModalAlertasOpen, setIsModalAlertasOpen] = useState(false);
   const [novoAlertaTexto, setNovoAlertaTexto] = useState('');
   const [salvandoAlerta, setSalvandoAlerta] = useState(false);
+  const [pacienteDocId, setPacienteDocId] = useState('');
 
   const [listaEventosAdversos, setListaEventosAdversos] = useState([]);
   const [eventoSelecionado, setEventoSelecionado] = useState(null);
@@ -1379,24 +1385,30 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
     return () => unsubscribe();
   }, [db, plantaoAtual]);
 
-  // Alerta de Leito (em tempo real)
+  // Alerta de Leito (em tempo real) — agora lidos do PRONTUÁRIO do paciente
+  // (pacientes/{docId}/alertas). O leito não guarda alerta: ele pertence ao CPF.
   useEffect(() => {
-    if (!currentPatient?.cpf) {
-      setAlertasLeito([]);
-      return;
-    }
-    const q = query(
-      collection(db, "alertas_leito"),
-      where("cpf", "==", currentPatient.cpf),
-      where("ativo", "==", true)
-    );
-    const unsub = onSnapshot(q, (snap) => {
-      const lista = [];
-      snap.forEach(d => lista.push({ id: d.id, ...d.data() }));
-      lista.sort((a, b) => (b.dataCriacao?.seconds || 0) - (a.dataCriacao?.seconds || 0));
-      setAlertasLeito(lista);
-    });
-    return () => unsub();
+    let ativo = true;
+    let unsub = null;
+    setAlertasLeito([]);
+    const cpfAlvo = cpfDigitos(currentPatient?.cpf);
+    if (!cpfAlvo) { setPacienteDocId(''); return; }
+
+    (async () => {
+      try {
+        const pac = await acharPacientePorCpf(cpfAlvo);
+        if (!ativo) return;
+        if (!pac?.id) { setPacienteDocId(''); return; }
+        setPacienteDocId(pac.id);
+        unsub = ouvirAlertasPaciente(pac.id, setAlertasLeito, (err) => {
+          console.error('[SYS4U] Erro no listener de alertas do paciente:', err);
+        });
+      } catch (e) {
+        console.error('[SYS4U] Falha ao carregar alertas do paciente:', e);
+      }
+    })();
+
+    return () => { ativo = false; if (typeof unsub === 'function') unsub(); };
   }, [currentPatient?.cpf]);
 
   // Efeito para buscar a fila de espera da UTI em tempo real
@@ -2253,34 +2265,31 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
     };
   };
 
-  // Função para adicionar um alerta no leito do paciente atual
+  // Adiciona um alerta no prontuário do paciente
   const handleAddAlerta = async () => {
-    if (!novoAlertaTexto.trim() || !currentPatient?.cpf) return;
+    const texto = novoAlertaTexto.trim();
+    if (!texto) return;
+    if (!pacienteDocId) {
+      alert('Paciente sem ficha cadastral: CPF não encontrado em "pacientes".');
+      return;
+    }
     setSalvandoAlerta(true);
     try {
-      await addDoc(collection(db, "alertas_leito"), {
-        cpf: currentPatient.cpf,
-        leito: currentPatient.leito,
-        nome: currentPatient.nome,
-        texto: novoAlertaTexto.trim(),
-        ativo: true,
-        criadoPor: userProfile?.nome || 'Usuário',
-        perfil: userProfile?.perfil || '',
-        dataCriacao: serverTimestamp()
-      });
+      await adicionarAlertaPaciente({ pacienteDocId, texto, userProfile, origem: 'uti' });
       setNovoAlertaTexto('');
     } catch (err) {
-      console.error("Erro ao salvar alerta:", err);
+      console.error('Erro ao salvar alerta:', err);
     } finally {
       setSalvandoAlerta(false);
     }
   };
 
   const handleResolverAlerta = async (alertaId) => {
+    if (!pacienteDocId) return;
     try {
-      await updateDoc(doc(db, "alertas_leito", alertaId), { ativo: false });
+      await resolverAlertaPaciente(pacienteDocId, alertaId, userProfile);
     } catch (err) {
-      console.error("Erro ao resolver alerta:", err);
+      console.error('Erro ao resolver alerta:', err);
     }
   };
 
@@ -3002,15 +3011,26 @@ ${admissionData.conduta || "-"}`;
 
     const historiaAbaMedica = `${admissionData.historia || "-"}
   
-MEDICAMENTOS DE USO HABITUAL:
-${admissionData.medicamentos || "-"}
-  
 NÍVEL DE CONSCIÊNCIA BASAL: ${admissionData.conscienciaBasal || "-"}
 MOBILIDADE BASAL: ${admissionData.mobilidadeBasal || "-"}`;
 
     r.historiaClinica = historiaAbaMedica;
     r.admissionData = admissionData;
-
+    // Espelha o MUC confirmado na admissão no prontuário permanente.
+    // AGUARDADO de propósito: sem await o MedicalDashboard pode abrir
+    // antes da gravação e ler o valor antigo de medicamentosUsoHabitual.
+    try {
+      const textoMuc = String(admissionData.medicamentos || '').trim();
+      const cpfMuc = String(
+        admissionData.cpf || currentPatient?.cpf || patients?.[activeTab]?.cpf || ''
+      ).replace(/\D/g, '');
+      if (textoMuc && cpfMuc) {
+        const pac = await acharPacientePorCpf(cpfMuc);
+        if (pac?.id) await salvarMedicamentosUsoHabitual(pac.id, textoMuc, userProfile);
+      }
+    } catch (e) {
+      console.warn('[SYS4U] Falha ao gravar MUC permanente na admissão:', e);
+    }
     r.medical = {
       ...(r.medical || {}),
       pesoReferido: admissionData.pesoReferido || "",
@@ -4285,7 +4305,20 @@ ${physioData.condutas || "Nenhuma conduta descrita."}`;
             const historia = adm.historia || "Sem registro";
             const diagAgudos = adm.diagAgudos || "Sem registro";
             const hpp = adm.diagCronicos || "Sem registro";
-            const medsHabituais = adm.medicamentos || "Sem registro";
+            // MUC: prioriza o campo do prontuário permanente (o que é editado
+            // na História Clínica do MedicalDashboard). Só cai no valor da
+            // admissão (congelado) quando o permanente ainda estiver vazio.
+            let mucPermanente = "";
+            try {
+              const cpfMuc = cpfDigitos(pacienteAlvo.cpf || adm.cpf || "");
+              if (cpfMuc) {
+                const pacMuc = await acharPacientePorCpf(cpfMuc);
+                if (pacMuc?.id) mucPermanente = await lerMedicamentosUsoHabitual(pacMuc.id);
+              }
+            } catch (e) {
+              console.warn("[SYS4U] Falha ao ler MUC permanente para a evolução:", e);
+            }
+            const medsHabituais = mucPermanente || adm.medicamentos || "Sem registro";
             
             const saps3Val = pacienteAlvo.saps3?.lockedScore || pacienteAlvo.saps3?.score || "N/A";
             
@@ -8442,6 +8475,7 @@ const userRole = userProfile?.role || userProfile?.perfil;
         handleBlurSave={handleBlurSave}
         toggleSAPSComorbidade={toggleSAPSComorbidade}
         handleFinalizeAdmission={handleFinalizeAdmission}
+        cpfPaciente={patients[activeTab]?.cpf || currentPatient?.cpf || ""}
         isReadOnly={!!patients[activeTab]?.admissaoMedica}
       />
 

@@ -4,6 +4,7 @@ import { collection, query, where, getDocs, setDoc, addDoc, updateDoc, doc, serv
 import { db } from "../config/firebase";
 import { ArrowLeft, Activity, Search, Loader2, UserPlus, CheckCircle, AlertTriangle, Send } from "lucide-react";
 import { formatarDataBR } from "../utils/core";
+import { sincronizarAlergiasPaciente } from '../utils/prontuarioPermanente';
 
 // ============================================================
 // MÁSCARAS — tela de cadastro
@@ -205,6 +206,14 @@ const ModuloRecepcao = ({ userProfile }) => {
           atualizadoPor: userProfile?.nome || "Admin",
           dataAtualizacao: serverTimestamp()
         });
+        // Espelha as alergias no prontuário (subcoleção alertas/alergias).
+        // Este ramo retorna antes do setShowSectorModal, por isso precisa
+        // da chamada aqui também.
+        await sincronizarAlergiasPaciente({
+          pacienteDocId: currentPatientId,
+          textoAlergias: dadosParaGravar.alergias,
+          userProfile
+        });
         alert("Cadastro atualizado com sucesso!");
         setFormData(FORM_DATA_INICIAL);
         setPatient(null);
@@ -227,6 +236,13 @@ const ModuloRecepcao = ({ userProfile }) => {
         await updateDoc(doc(db, "pacientes", currentPatientId), dadosParaGravar);
         setPatient({ ...dadosParaGravar, id: currentPatientId });
       }
+      // Espelha o campo da recepção no PRONTUÁRIO do paciente:
+      // pacientes.alergias + alerta de id fixo 'alergias' (ativo se houver texto).
+      await sincronizarAlergiasPaciente({
+        pacienteDocId: currentPatientId,
+        textoAlergias: dadosParaGravar.alergias,
+        userProfile
+      });
       // Tudo salvo, agora pergunta o setor!
       setShowSectorModal(true);
     } catch (error) {
