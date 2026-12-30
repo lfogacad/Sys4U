@@ -1,14 +1,21 @@
 // =====================================================
 // BACKUP DE LEITOS — snapshots por horário
 // =====================================================
-import { collection, doc, getDocs, getDoc, setDoc, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocs, getDoc, getDocsFromServer, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../config/firebase';
 
 // 1) GERAR SNAPSHOT: lê todos os leitos e salva em backup_leitos/{timestamp}
 export const gerarSnapshotLeitos = async (rotulo = 'manual') => {
   const ts = new Date();
   const snapshotId = ts.toISOString(); // ex.: "2026-10-08T19:00:00.000Z" — mantém ID único (não colide com o automático)
-  const snap = await getDocs(collection(db, 'leitos_uti'));
+  // Backup tem de ser o estado do SERVIDOR — getDocs cai no cache do
+  // IndexedDB quando o servidor demora/falha (e o cache pode estar defasado).
+  let snap;
+  try {
+    snap = await getDocsFromServer(collection(db, 'leitos_uti'));
+  } catch {
+    snap = await getDocs(collection(db, 'leitos_uti'));
+  }
 
   // Documento "cabeçalho" do snapshot (o seletor continua listando por aqui)
   const snapRef = doc(db, 'backup_leitos', snapshotId);
@@ -88,59 +95,53 @@ export const restaurarSnapshot = async (
     leitos = snap.data().leitos || {};
   }
 
-  // Filtro de leito: só os alvos (se informado)
   const alvos = Array.isArray(leitosAlvo) && leitosAlvo.length > 0
     ? new Set(leitosAlvo)
     : null;
-
   const restaurados = [];
+
   for (const [leitoId, dadosBackup] of Object.entries(leitos)) {
     if (alvos && !alvos.has(leitoId)) continue;
 
     const atualRef = doc(db, 'leitos_uti', leitoId);
     const atual = (await getDoc(atualRef)).data() || {};
 
-    let payload;
-    if (apenasCamposVazios) {
-      payload = mesclarPreenchendoVazios(atual, dadosBackup);
-      await setDoc(atualRef, payload, { merge: true });
-    } else {
-      // Modo sobrescrever REAL: parte do estado atual para não perder campos
-      // recentes que o backup não conhece, mas força os campos do backup.
-      // Se `substituirLeitoVazio` estiver ligado e o backup for de um leito vazio,
-      // apaga o documento para remover um paciente fantasma.
-      const backupVazio = !dadosBackup.nome || String(dadosBackup.nome).trim() === '';
-
-      if (backupVazio && substituirLeitoVazio) {
-        // Limpa a identidade do paciente, preservando estruturas pesadas
-        // que não fazem sentido apagar (histórico de BH, etc.).
-        payload = {
-          ...atual,
-          id: leitoId,
-          leito: Number(String(leitoId).replace('bed_', '')) || atual.leito,
-          nome: '',
-          cpf: '',
-          dataNascimento: '',
-          sexo: '',
-          procedencia: '',
-          diagnostico: '',
-          comorbidades: '',
-          dataInternacao: '',
-          dataInternacaoISO: '',
-          idInternacao: '',
-          status: 'Vazio',
-          statusInternacao: 'Vazio',
-          visitor: undefined
-        };
-        Object.keys(payload).forEach(k => { if (payload[k] === undefined) delete payload[k]; });
-        await setDoc(atualRef, payload, { merge: true });
-        // Remove o nó `visita` inteiro (paciente fantasma costuma trazer visita antiga)
-        await setDoc(atualRef, { visita: {} }, { merge: true });
-      } else {
-        payload = { ...atual, ...dadosBackup, id: leitoId };
-        await setDoc(atualRef, payload, { merge: true });
+    // 🧷 NUTRIÇÃO — mesma regra do save(): `admitido: true` é monotônico.
+    // Nunca rebaixa (atual true vence backup false) e recupera (backup true
+    // preenche atual false). O cofre admissaoNutricao é imutável.
+    const blindarNutricao = (payload) => {
+      if (atual?.nutri?.admitido === true || dadosBackup?.nutri?.admitido === true) {
+        payload.nutri = { ...(payload.nutri || {}), admitido: true };
       }
+      if (atual?.admissaoNutricao && Object.keys(atual.admissaoNutricao).length > 0) {
+        payload.admissaoNutricao = atual.admissaoNutricao;
+      }
+      return payload;
+    };
+
+    const backupVazio = !String(dadosBackup?.nome || '').trim();
+
+    if (apenasCamposVazios) {
+      const payload = blindarNutricao(mesclarPreenchendoVazios(atual, dadosBackup));
+      await setDoc(atualRef, payload, { merge: true });
+    } else if (backupVazio && substituirLeitoVazio) {
+      // Leito vazio no backup → devolve o documento ao estado do backup,
+      // SUBSTITUINDO o documento inteiro (sem merge). Antes o payload era
+      // montado a partir do `atual` (só a identidade era limpa) e, com
+      // merge:true, bh/nutri/medical/etc. do paciente ficavam no Firestore.
+      const payload = {
+        ...dadosBackup,
+        id: leitoId,
+        leito: Number(String(leitoId).replace('bed_', '')) || dadosBackup.leito,
+        visita: {}
+      };
+      Object.keys(payload).forEach(k => { if (payload[k] === undefined) delete payload[k]; });
+      await setDoc(atualRef, payload);   // sem merge: campo ausente é APAGADO
+    } else {
+      const payload = blindarNutricao({ ...atual, ...dadosBackup, id: leitoId });
+      await setDoc(atualRef, payload, { merge: true });
     }
+
     restaurados.push(leitoId);
   }
   return restaurados;
