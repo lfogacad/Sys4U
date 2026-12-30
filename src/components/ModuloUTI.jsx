@@ -1782,10 +1782,11 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
   // 🛡️ Limpa COMPLETAMENTE um leito no Firestore (substitui o documento inteiro, SEM merge)
   const limparLeito = async (index, objetoVazio) => {
     const empty = objetoVazio || defaultPatient(index);
-    empty.cpf = "";              // trava extra contra resquício de CPF
+    empty.id = `bed_${index + 1}`;   // ← id canônico (string), nunca o índice
+    empty.leito = index + 1;
+    empty.cpf = "";
     empty.nome = "";
     empty.dataInternacao = "";
-    // setDoc SEM merge = substitui o doc: campos ausentes são APAGADOS
     await setDoc(doc(db, "leitos_uti", `bed_${index + 1}`), empty);
     return empty;
   };
@@ -9481,43 +9482,59 @@ const userRole = userProfile?.role || userProfile?.perfil;
                 <button onClick={() => setModalTrocaLeito({ ...modalTrocaLeito, isOpen: false })} className="px-4 py-3 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl transition-colors">Cancelar</button>
                 <button
                   disabled={!modalTrocaLeito.novoLeito}
-                  onClick={() => {
+                  onClick={async () => {
                     const leitoDestino = modalTrocaLeito.novoLeito;
                     const destinoNum = parseInt(leitoDestino, 10);
                     const destIndex = destinoNum - 1;
 
-                    if (destIndex === activeTab) {
+                    if (!Number.isInteger(destIndex) || destIndex === activeTab) {
                       setModalTrocaLeito({ isOpen: false, novoLeito: '' });
                       return;
                     }
 
                     try {
-                      // 1. CLONAGEM DO PACIENTE (igual ao robô que funciona)
-                      const pacienteTransferido = JSON.parse(JSON.stringify(currentPatient));
-                      pacienteTransferido.id = String(patients[destIndex]?.id || `bed_${destinoNum}`);
-                      pacienteTransferido.leito = destinoNum;
+                      const docOrigem = String(currentPatient.id || `bed_${activeTab + 1}`);
+                      const docDestino = `bed_${destinoNum}`;
 
-                      // 2. PREPARO DA CAMA VELHA (LIMPA)
+                      // 1. PACIENTE TRANSFERIDO — id canônico do leito de destino
+                      const pacienteTransferido = JSON.parse(JSON.stringify(currentPatient));
+                      pacienteTransferido.id = docDestino;
+                      pacienteTransferido.leito = destinoNum;
+                      // 🪦 ZERA O TOMBSTONE (mesma regra do bindPatientToBed).
+                      // Sem isto o leito de destino (já liberado antes) tem altaEm
+                      // no servidor e a escrita é recusada → paciente sumia no F5.
+                      pacienteTransferido.altaEm = null;
+                      pacienteTransferido.altaDesfecho = null;
+                      pacienteTransferido.ultimoPaciente = null;
+
+                      // 2. LEITO DE ORIGEM — registro limpo
                       const camaVelhaLimpa = defaultPatient(activeTab);
-                      camaVelhaLimpa.id = String(currentPatient.id || `bed_${activeTab + 1}`);
+                      camaVelhaLimpa.id = docOrigem;
                       camaVelhaLimpa.leito = activeTab + 1;
 
-                      // 3. ATUALIZA A TELA INSTANTANEAMENTE
-                      const novaLista = [...patients];
-                      novaLista[destIndex] = pacienteTransferido;
-                      novaLista[activeTab] = camaVelhaLimpa;
-                      setPatients(novaLista);
+                      editCountRef.current += 1;
+                      localEditRef.current = true;
+                      scheduleLocalEditRelease();
 
-                      // 4. SALVA NO FIREBASE (motor nativo)
-                      if (typeof save === "function") {
-                        save(pacienteTransferido);
-                      }
-                      // 🛡️ Leito original: SUBSTITUI o documento inteiro (sem merge) — apaga todos os resquícios
+                      // 3. GRAVA O DESTINO PRIMEIRO. Se falhar, a origem fica intacta.
+                      await setDoc(doc(db, "leitos_uti", docDestino), pacienteTransferido, { merge: true });
+
+                      // 4. Estado + ref (evita "leito vazio" até o snapshot chegar)
+                      patientsRef.current[destIndex] = pacienteTransferido;
+                      patientsRef.current[activeTab] = camaVelhaLimpa;
+                      setPatients(prev => {
+                        const novaLista = [...prev];
+                        novaLista[destIndex] = pacienteTransferido;
+                        novaLista[activeTab] = camaVelhaLimpa;
+                        return novaLista;
+                      });
+
+                      // 5. Só agora limpa a origem (substitui o documento inteiro)
                       if (typeof limparLeito === "function") {
-                        limparLeito(activeTab, camaVelhaLimpa);
+                        await limparLeito(activeTab, camaVelhaLimpa);
                       }
 
-                      // 5. LOG DE AUDITORIA
+                      // 6. AUDITORIA
                       if (typeof registrarLogAuditoria === "function") {
                         registrarLogAuditoria(
                           "TRANSFERÊNCIA DE LEITO",
@@ -9530,6 +9547,7 @@ const userRole = userProfile?.role || userProfile?.perfil;
                       setModalTrocaLeito({ isOpen: false, novoLeito: '' });
                     } catch (error) {
                       console.error("Erro na transferência:", error);
+                      alert("Falha ao transferir o paciente. Nada foi alterado.");
                     }
                   }}
                   className="flex-1 py-3 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 text-white font-black rounded-xl shadow-lg transition-all uppercase tracking-wider"
