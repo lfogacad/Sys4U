@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Activity, ChevronDown, ChevronRight, Wind, Utensils, Brain, HeartPulse, Droplets, Clock, Table as TableIcon, Edit3 } from 'lucide-react';
 import { BH_HOURS } from '../../constants/clinicalLists';
 import ModuloCulturas from '../ModuloCulturas';
@@ -6,6 +6,7 @@ import VisitaMultiTab from './VisitaMultiTab';
 import PainelMetasDia from '../PainelMetasDia';
 import { useMetasDia } from '../../hooks/useMetasDia';
 import { calculateDiurese12hMlKgH as calculateDiureseCore } from '../../utils/core';
+import { acharPacientePorCpf, lerMedicamentosUsoHabitual } from '../../utils/prontuarioPermanente';
 
 const OverviewTab = ({
   viewMode,
@@ -48,6 +49,27 @@ const metas = useMetasDia({
   // Se o ModuloUTI não mandar o viewMode, ou não for overview, esconde.
   if (viewMode && viewMode !== "overview") return null;
   if (!currentPatient) return null;
+
+  // MUC permanente (pacientes.medicamentosUsoHabitual) — só visualização
+  const [mucPermanente, setMucPermanente] = useState("");
+
+  useEffect(() => {
+    let ativo = true;
+    setMucPermanente("");
+    const cpf = String(currentPatient?.cpf || currentPatient?.admissionData?.cpf || "").replace(/\D/g, "");
+    if (!cpf) return;
+    (async () => {
+      try {
+        const pac = await acharPacientePorCpf(cpf);
+        if (!ativo || !pac?.id) return;
+        const muc = await lerMedicamentosUsoHabitual(pac.id);
+        if (ativo) setMucPermanente(muc || "");
+      } catch (e) {
+        console.warn('[SYS4U] OverviewTab: falha ao ler MUC permanente:', e);
+      }
+    })();
+    return () => { ativo = false; };
+  }, [currentPatient?.cpf, currentPatient?.admissionData?.cpf, currentPatient?.idInternacao]);
 
   // Função minimalista: altera apenas a cor do texto da Hemoglobina
   const getHbColorClass = (hbValue) => {
@@ -245,8 +267,17 @@ const resumoEnteral = (nutri) => {
           {historyOpen ? <ChevronDown size={20} /> : <ChevronRight size={20} />} História Clínica
         </button>
         {historyOpen && (
-          <div className="mt-3 p-3 bg-slate-50 border border-slate-100 rounded-lg text-sm text-slate-700 whitespace-pre-wrap min-h-[60px] text-left">
-            {currentPatient.historiaClinica || "Nenhuma história clínica registrada."}
+          <div className="mt-3 space-y-3">
+            <div className="p-3 bg-slate-50 border border-slate-100 rounded-lg text-sm text-slate-700 whitespace-pre-wrap min-h-[60px] text-left">
+              {currentPatient.historiaClinica || "Nenhuma história clínica registrada."}
+            </div>
+
+            <div>
+              <p className="text-[11px] font-bold text-slate-500 uppercase mb-1">Medicamentos de Uso Habitual</p>
+              <div className="p-3 bg-slate-50 border border-slate-100 rounded-lg text-sm text-slate-700 whitespace-pre-wrap min-h-[44px] text-left">
+                {mucPermanente || currentPatient?.admissionData?.medicamentos || "Não registrado."}
+              </div>
+            </div>
           </div>
         )}
       </div>
