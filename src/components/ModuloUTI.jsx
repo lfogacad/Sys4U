@@ -1689,6 +1689,54 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
         }
       }
 
+      // =========================================================
+      // 🛡️ TRAVA DE IDENTIDADE — o SERVIDOR é o dono do ocupante
+      // Uma aba/dispositivo com estado de um ocupante anterior não
+      // pode gravar por cima do paciente atual. Quem admite, transfere
+      // ou dá alta troca o ocupante por setDoc direto — nunca por aqui.
+      // =========================================================
+      if (snapAlta && snapAlta.exists()) {
+        const sd = snapAlta.data() || {};
+        const norm = (v) => String(v ?? "").trim().toUpperCase();
+
+        const idServ  = String(sd.idInternacao || "");
+        const idPay   = String(payloadBH.idInternacao || "");
+        const cpfServ = String(sd.cpf || "").replace(/\D/g, "");
+        const cpfPay  = String(payloadBH.cpf || "").replace(/\D/g, "");
+        const nomeServ = norm(sd.nome);
+        const nomePay  = norm(payloadBH.nome);
+
+        let motivo = "";
+        if (idServ && idPay && idServ !== idPay) {
+          motivo = `idInternacao do payload (${idPay}) ≠ servidor (${idServ})`;
+        } else if (idServ && !idPay) {
+          motivo = `payload sem idInternacao com servidor em ${idServ}`;
+        } else if (cpfServ && cpfPay && cpfServ !== cpfPay) {
+          motivo = `cpf do payload (${cpfPay}) ≠ servidor (${cpfServ})`;
+        } else if (nomeServ && nomePay && nomeServ !== nomePay) {
+          motivo = `nome do payload ("${nomePay}") ≠ servidor ("${nomeServ}")`;
+        } else if (!nomeServ && !cpfServ && nomePay) {
+          // Leito vazio no servidor: só passa se for admissão recém-registrada
+          // (handleFinalizeAdmission chama save() antes do setDoc da identidade).
+          const reg = payloadBH?.admissaoMedica?.dataRegistroAdmissao;
+          const idadeMs = reg ? Date.now() - new Date(reg).getTime() : Infinity;
+          if (!(idadeMs >= 0 && idadeMs < 15 * 60 * 1000)) {
+            motivo = "leito vazio no servidor — payload de ocupante anterior";
+          }
+        }
+
+        if (motivo) {
+          console.error("[SAVE-BLOQUEADO] Identidade divergente — escrita descartada", {
+            docId, motivo,
+            nomeNoPayload: payloadBH.nome, cpfNoPayload: payloadBH.cpf,
+            nomeNoServidor: sd.nome, cpfNoServidor: sd.cpf,
+            logMsg
+          });
+          if (editCountRef.current === contagemNoInicio) localEditRef.current = false;
+          return;   // o finally libera saveEmVooRef e processa o pendente
+        }
+      }
+
       // Não envia bh.date — o valor do servidor já foi aplicado acima.
       // Sem isto, qualquer corrida entre abas ressuscita a data antiga.
       auditarEscrita("save()", docId, payloadBH, { merge: true });
@@ -1759,24 +1807,53 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
         const refAtual = (patientsRef.current || []).find(
           (p) => p && p.id === idPendente
         );
-        // O PENDENTE MANDA: foi enfileirado DEPOIS e carrega a intenção mais
-        // recente. O ref só completa o que o pendente não trouxe.
-        const payloadAtualizado = refAtual
-          ? {
-              ...JSON.parse(JSON.stringify(refAtual)),
-              ...JSON.parse(JSON.stringify(pendente.updatedPatient)),
-            }
-          : pendente.updatedPatient;
 
-        // ⚠️ `usarRef` foi eliminado nesta versão — qualquer referência a ele
-        // aqui derrubava o finally com ReferenceError e o pendente era perdido.
-        console.log("[SAVE-PENDENTE]", {
-          idPendente,
-          origem: refAtual ? "merge ref + pendente" : "payload original",
-          logMsg: pendente.logMsg,
-        });
+        // 🛡️ TRAVA DE OCUPANTE: `id` é só o número do leito (bed_N) — o mesmo
+        // para qualquer paciente que passe por ali. Se o save enfileirado for
+        // de outro ocupante (troca/alta/admissão no meio do caminho), o merge
+        // abaixo misturaria dois pacientes num único payload. Descarta.
+        const normTxt = (v) => String(v ?? "").trim().toUpperCase();
+        const mesmaInternacao = (a, b) => {
+          const ia = String(a?.idInternacao || "");
+          const ib = String(b?.idInternacao || "");
+          if (ia && ib) return ia === ib;
+          const ca = String(a?.cpf || "").replace(/\D/g, "");
+          const cb = String(b?.cpf || "").replace(/\D/g, "");
+          if (ca && cb) return ca === cb;
+          const na = normTxt(a?.nome), nb = normTxt(b?.nome);
+          if (na && nb) return na === nb;
+          return true;   // sem identidade nos dois: mantém o comportamento antigo
+        };
 
-        save(payloadAtualizado, pendente.logMsg);
+        if (refAtual && !mesmaInternacao(refAtual, pendente.updatedPatient)) {
+          console.warn("[SAVE-PENDENTE-DESCARTADO] Pendente é de outro ocupante do leito", {
+            idPendente,
+            refNome: refAtual?.nome,
+            pendenteNome: pendente.updatedPatient?.nome,
+            refIdInternacao: refAtual?.idInternacao,
+            pendenteIdInternacao: pendente.updatedPatient?.idInternacao,
+            logMsg: pendente.logMsg,
+          });
+        } else {
+          // O PENDENTE MANDA: foi enfileirado DEPOIS e carrega a intenção mais
+          // recente. O ref só completa o que o pendente não trouxe.
+          const payloadAtualizado = refAtual
+            ? {
+                ...JSON.parse(JSON.stringify(refAtual)),
+                ...JSON.parse(JSON.stringify(pendente.updatedPatient)),
+              }
+            : pendente.updatedPatient;
+
+          // ⚠️ `usarRef` foi eliminado nesta versão — qualquer referência a ele
+          // aqui derrubava o finally com ReferenceError e o pendente era perdido.
+          console.log("[SAVE-PENDENTE]", {
+            idPendente,
+            origem: refAtual ? "merge ref + pendente" : "payload original",
+            logMsg: pendente.logMsg,
+          });
+
+          save(payloadAtualizado, pendente.logMsg);
+        }
       }
     }
   };
@@ -2172,6 +2249,13 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
         dataNascimento: patientFromQueue.dataNascimento,
         sexo: patientFromQueue.sexo,
         dataInternacao: getManausDateStr(),
+        // 🔑 ZERA A IDENTIDADE DA INTERNAÇÃO: o `merge: true` herdaria o
+        // idInternacao do ocupante anterior, e a trava de identidade do save()
+        // barraria a admissão do paciente novo. Vazio → handleFinalizeAdmission
+        // gera o novo (`if (!r.idInternacao) ...`).
+        idInternacao: "",
+        // 🔑 E o ISO também, senão o leito carrega a data/hora do ocupante antigo.
+        dataInternacaoISO: new Date().toISOString(),
         procedencia: patientFromQueue.origem || "Recepção",
         statusInternacao: "Aguardando Admissão Médica",
         // 🪦 ZERA O TOMBSTONE: sem estas três linhas, o `merge: true` preserva
