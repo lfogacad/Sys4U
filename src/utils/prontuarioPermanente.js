@@ -172,3 +172,54 @@ export const ouvirHppPaciente = (pacienteDocId, callback) => {
     (err) => console.warn('[SYS4U] Falha ao ouvir HPP:', err)
   );
 };
+
+// =============================================================
+// FASE 4 — MÉTRICAS ANTROPOMÉTRICAS (histórico datado)
+// Fonte única: pacientes/{docId}.metricasAntropometricas
+// Regra: 1 registro por dia (chave = snapshot.data "AAAA-MM-DD").
+//        No mesmo dia, o último salvo vence.
+// =============================================================
+const normalizarMetricas = (arr) =>
+  (Array.isArray(arr) ? arr : [])
+    .filter((m) => m && typeof m === 'object' && m.data)
+    .sort((a, b) => String(a.data).localeCompare(String(b.data)));
+
+export const lerMetricasAntropometricas = async (pacienteDocId) => {
+  if (!pacienteDocId) return [];
+  const snap = await getDoc(doc(db, COLECAO_PACIENTES, pacienteDocId));
+  return normalizarMetricas(snap.exists() ? snap.data().metricasAntropometricas : []);
+};
+
+export const ouvirMetricasAntropometricas = (pacienteDocId, callback) => {
+  if (!pacienteDocId) return () => {};
+  const ref = doc(db, COLECAO_PACIENTES, pacienteDocId);
+  return onSnapshot(
+    ref,
+    (snap) => callback(normalizarMetricas(snap.exists() ? snap.data().metricasAntropometricas : [])),
+    (err) => console.warn('[SYS4U] Falha ao ouvir métricas antropométricas:', err)
+  );
+};
+
+// Upsert por `data` (último valor do dia vence). Devolve o array gravado.
+export const salvarMetricaAntropometrica = async (pacienteDocId, snapshot, usuarioAtual) => {
+  if (!pacienteDocId || !snapshot || !snapshot.data) return null;
+  const ref = doc(db, COLECAO_PACIENTES, pacienteDocId);
+  const snap = await getDoc(ref);
+  const atual = normalizarMetricas(snap.exists() ? snap.data().metricasAntropometricas : []);
+
+  const idx = atual.findIndex((m) => m.data === snapshot.data);
+  const registro = {
+    ...snapshot,
+    // Preserva o id do registro do dia: sem isto o mesmo dia viraria dois itens.
+    id: (idx >= 0 && atual[idx].id) || snapshot.id,
+    registradoPor: usuarioAtual?.nome || snapshot.registradoPor || 'Usuário',
+    registradoEm: snapshot.registradoEm || new Date().toISOString()
+  };
+
+  if (idx >= 0) atual[idx] = registro;
+  else atual.push(registro);
+  atual.sort((a, b) => String(a.data).localeCompare(String(b.data)));
+
+  await setDoc(ref, { metricasAntropometricas: atual }, { merge: true });
+  return atual;
+};

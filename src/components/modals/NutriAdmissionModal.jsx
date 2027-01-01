@@ -1,6 +1,7 @@
-import React from 'react';
-import { ClipboardSignature, X, CheckCircle, Scale, Utensils, Lock } from 'lucide-react';
+import React, { useState } from 'react';
+import { ClipboardSignature, X, CheckCircle, Scale, Utensils, Lock, LineChart } from 'lucide-react';
 import { CARACTERISTICAS_DIETA, FORMULAS_ENTERAIS } from '../../constants/clinicalLists';
+import MetricasHistoryModal from '../../features/nutri/MetricasHistoryModal';
 import {
   safeNum,
   NRS_INICIAL,
@@ -22,6 +23,8 @@ const NutriAdmissionModal = ({
   handleFinalizeNutriAdmission,
   isReadOnly
 }) => {
+
+  const [showHistoricoMetricas, setShowHistoricoMetricas] = useState(false);
 
   // ===== PREFILL: PESO REFERIDO PELA ADMISSÃO MÉDICA =====
   React.useEffect(() => {
@@ -128,7 +131,17 @@ const NutriAdmissionModal = ({
             Admissão Nutricional (Leito {activeTab + 1})
             {isReadOnly && <span className="ml-2 text-xs bg-slate-800 px-2 py-1 rounded-full uppercase tracking-wider">Modo Leitura</span>}
           </h3>
-          <button onClick={() => setShowNutriModal(false)} className="hover:bg-black/20 p-1 rounded transition-colors"><X size={20} /></button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowHistoricoMetricas(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 text-xs font-bold transition-colors"
+              title="Ver histórico de métricas e evolução"
+            >
+              <LineChart size={16} /> Histórico
+            </button>
+            <button onClick={() => setShowNutriModal(false)} className="hover:bg-black/20 p-1 rounded transition-colors"><X size={20} /></button>
+          </div>
         </div>
 
         {/* CORPO DO MODAL: Fica levemente opaco se for apenas leitura */}
@@ -641,6 +654,14 @@ const NutriAdmissionModal = ({
           )}
         </div>
       </div>
+
+      {showHistoricoMetricas && (
+        <MetricasHistoryModal
+          registros={currentPatient?.nutri?.historico_metricas || []}
+          onClose={() => setShowHistoricoMetricas(false)}
+        />
+      )}
+      
     </div>
   );
 };

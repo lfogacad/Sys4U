@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
-import { doc, setDoc, getDocs, getDoc, deleteDoc, collection, addDoc, arrayUnion, writeBatch, increment,
+import { doc, setDoc, getDocs, getDoc, collection, addDoc, arrayUnion, writeBatch, increment,
          onSnapshot, query, where, updateDoc, orderBy, limit, serverTimestamp, FieldPath } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import {
@@ -32,7 +32,8 @@ import {
   cpfDigitos, acharPacientePorCpf, ouvirAlertasPaciente,
   adicionarAlertaPaciente, resolverAlertaPaciente,
   salvarMedicamentosUsoHabitual, lerMedicamentosUsoHabitual,
-  salvarHppComorbidades, lerHppComorbidades, ouvirHppPaciente
+  salvarHppComorbidades, lerHppComorbidades, ouvirHppPaciente,
+  ouvirMetricasAntropometricas
 } from '../utils/prontuarioPermanente';
 import {
   EXAM_ROWS,
@@ -1464,6 +1465,64 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
     return () => { if (typeof unsub === "function") unsub(); };
   }, [pacienteDocId, activeTab]);
 
+  // ============================================================
+  // MÉTRICAS ANTROPOMÉTRICAS — FONTE ÚNICA
+  // pacientes/{docId}.metricasAntropometricas
+  // ============================================================
+  const metricasServidorRef = useRef([]);
+
+  useEffect(() => {
+    metricasServidorRef.current = [];
+
+    const cpfAlvo = cpfDigitos(currentPatient?.cpf);
+    if (!cpfAlvo) return;
+
+    const pacienteAlvo = (patientsRef.current || [])[activeTab] || null;
+    if (!pacienteAlvo) return;
+
+    let ativo = true;
+    let unsub = null;
+
+    const aplicarLocal = (lista) => {
+      setPatients((prev) => {
+        const porCpf = prev.findIndex((pp) => pp && cpfDigitos(pp.cpf) === cpfAlvo);
+        const idx = porCpf >= 0 ? porCpf : activeTab;
+        if (!prev[idx]) return prev;
+        const novos = [...prev];
+        novos[idx] = { ...novos[idx], nutri: { ...(novos[idx].nutri || {}), historico_metricas: lista } };
+        patientsRef.current = novos;
+        return novos;
+      });
+    };
+
+    (async () => {
+      let docId = null;
+      try {
+        const pac = await acharPacientePorCpf(cpfAlvo);
+        if (pac?.id && cpfDigitos(pac.cpf) === cpfAlvo) docId = pac.id;
+      } catch (e) { console.warn("[MÉTRICAS] Falha ao resolver paciente:", e); }
+      if (!ativo) return;
+
+      if (!docId) {
+        aplicarLocal(Array.isArray(pacienteAlvo.nutri?.historico_metricas)
+          ? pacienteAlvo.nutri.historico_metricas : []);
+        return;
+      }
+
+      unsub = ouvirMetricasAntropometricas(docId, (servidor) => {
+        if (!ativo) return;
+        if (JSON.stringify(servidor) === JSON.stringify(metricasServidorRef.current)) return;
+        metricasServidorRef.current = servidor;
+        aplicarLocal(servidor);
+      });
+    })();
+
+    return () => {
+      ativo = false;
+      if (typeof unsub === "function") unsub();
+    };
+  }, [currentPatient?.cpf, activeTab]);
+
   // Efeito para buscar a fila de espera da UTI em tempo real
   useEffect(() => {
     if (!db) return;
@@ -1658,19 +1717,15 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
             payloadBH.nutri = { ...payloadBH.nutri, admitido: true };
           }
 
-          // 🛡️ HISTÓRICO DE MÉTRICAS: preserva o do servidor se o local não trouxe.
-          // O merge do Firestore é RASO em objetos aninhados — sem esta união, um
-          // save de outro domínio com `nutri` defasado apaga o histórico inteiro.
-          if (nutriServidor && Array.isArray(nutriServidor.historico_metricas)) {
-            if (!Array.isArray(payloadBH.nutri.historico_metricas)) {
-              payloadBH.nutri.historico_metricas = nutriServidor.historico_metricas;
-            } else {
-              const mapa = new Map();
-              [...nutriServidor.historico_metricas, ...payloadBH.nutri.historico_metricas]
-                .forEach((m) => { if (m && m.id) mapa.set(m.id, m); });
-              payloadBH.nutri.historico_metricas = Array.from(mapa.values())
-                .sort((a, b) => String(a.data).localeCompare(String(b.data)));
-            }
+          // 🏛️ MÉTRICAS ANTROPOMÉTRICAS: a fonte única é
+          // pacientes/{docId}.metricasAntropometricas (prontuário permanente).
+          // A cópia em nutri.historico_metricas é só projeção em memória —
+          // nunca volta para o Firestore.
+          // Paciente sem CPF não tem ficha em "pacientes": nesse caso a cópia
+          // no leito continua sendo gravada, como antes.
+          if (String(pacienteSeguro.cpf || '').replace(/\D/g, '')) {
+            payloadBH.nutri = { ...payloadBH.nutri };
+            delete payloadBH.nutri.historico_metricas;
           }
         } catch (e) { console.warn("[SYS4U] Não foi possível preservar nutrição:", e); }
       }
