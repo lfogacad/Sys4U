@@ -514,31 +514,73 @@ const LISTAS_MOBILIZACAO = {
 
   // ==============================================================
   // MOTOR DE ORDENAÇÃO DE GASOMETRIA
+  // Reconhece a data em: "AAAA-MM-DD", "DD/MM/AAAA", "DD-MM-AAAA",
+  // "DD/MM/AA", "DD/MM" (sem ano) — com ou sem sufixo de hora
+  // (" - HH:MM", "HH:MM", "HH:MM:SS", ISO "T09:30").
+  // Devolve timestamp em ms (compatível com new Date(parseDateForSort(k))).
   // ==============================================================
   const parseDateForSort = (str) => {
     if (!str) return 0;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-      const [y, m, d] = str.split('-');
-      return new Date(y, m - 1, d, 0, 0).getTime();
+    const chave = String(str).replace(/[–—]/g, "-").trim();
+
+    let ano, mes, dia;
+
+    // 1) ISO — AAAA-MM-DD, em qualquer posição da chave
+    let m = chave.match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (m) {
+      ano = parseInt(m[1], 10);
+      mes = parseInt(m[2], 10);
+      dia = parseInt(m[3], 10);
     }
-    const dMatch = str.match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
-    if (dMatch) {
-      const day = parseInt(dMatch[1], 10);
-      const month = parseInt(dMatch[2], 10) - 1;
-      let year = dMatch[3] ? (dMatch[3].length === 2 ? 2000 + parseInt(dMatch[3], 10) : parseInt(dMatch[3], 10)) : new Date().getFullYear();
-      let hour = 0, min = 0;
-      const tMatch = str.match(/(?:-|\s|às)\s*(\d{1,2})(?:[hH:](\d{2})?)?/i);
-      if (tMatch) {
-        hour = parseInt(tMatch[1], 10);
-        min = tMatch[2] ? parseInt(tMatch[2], 10) : 0;
+
+    // 2) DD/MM/AAAA, DD-MM-AAAA, DD/MM/AA ou DD/MM (sem ano)
+    if (ano === undefined) {
+      m = chave.match(/(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?/);
+      if (!m) return 0;
+      dia = parseInt(m[1], 10);
+      mes = parseInt(m[2], 10);
+      if (m[3]) {
+        ano = parseInt(m[3], 10);
+        if (ano < 100) ano += 2000;
+      } else {
+        // 🔑 Sem ano na chave: assume o ano corrente e, se a data cair no
+        // futuro, recua um ano. É isto que faz "31/12" = 31/12/2026 e
+        // "01/01" = 01/01/2027 na virada de ano.
+        const hoje = new Date();
+        ano = hoje.getFullYear();
+        const fimDeHoje = new Date(ano, hoje.getMonth(), hoje.getDate() + 1, 0, 0, 0).getTime();
+        if (new Date(ano, mes - 1, dia, 0, 0, 0).getTime() > fimDeHoje) ano -= 1;
       }
-      return new Date(year, month, day, hour, min).getTime();
     }
-    return 0;
+
+    if (!mes || mes < 1 || mes > 12 || !dia || dia < 1 || dia > 31) return 0;
+
+    // 3) Hora (opcional) — serve de desempate para coletas no mesmo dia
+    let hora = 0, minuto = 0;
+    const hm = chave.match(/(\d{1,2})[:h](\d{2})/);
+    if (hm) {
+      hora = parseInt(hm[1], 10);
+      minuto = parseInt(hm[2], 10);
+    }
+
+    return new Date(ano, mes - 1, dia, hora, minuto, 0, 0).getTime();
+  };
+
+  // Timestamp de uma coluna de gasometria: usa o `_data` (ISO, com ano) do
+  // próprio registro; só cai no parse da chave quando o registro não tem `_data`.
+  const tsGasoCol = (col) => {
+    const reg = currentPatient?.gasometriaHistory?.[col] || {};
+    const iso = reg._data;
+    if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      const [y, mm, dd] = iso.split("-").map(Number);
+      const hm = String(reg._hora || col.split(" - ")[1] || "").match(/(\d{1,2})[:h](\d{2})?/);
+      return new Date(y, mm - 1, dd, hm ? parseInt(hm[1], 10) : 0, hm && hm[2] ? parseInt(hm[2], 10) : 0, 0, 0).getTime();
+    }
+    return parseDateForSort(col);
   };
 
   const sortedGasoCols = [...(uniqueGasoCols || [])].sort((a, b) => {
-    const diff = parseDateForSort(b) - parseDateForSort(a);
+    const diff = tsGasoCol(b) - tsGasoCol(a);
     if (diff !== 0) return diff;
 
     // Desempate pelo campo _hora (se existir)
@@ -2228,11 +2270,23 @@ const TRE_CHECKLIST = [
                         return;
                       }
                       const [a, m, dia] = gasoNovaData.split("-");
-                      const nomeColuna = `${dia}/${m} - ${gasoNovaHora}`;
-                      if (currentPatient.customGasometriaCols?.includes(nomeColuna)) {
+                      // 🔑 A chave carrega o ANO: "01/01/2027 - 08:00".
+                      // Sem o ano, o sort não distingue 31/12 de 01/01.
+                      const nomeColuna = `${dia}/${m}/${a} - ${gasoNovaHora}`;
+
+                      // Duplicidade por data+hora real (cobre também as colunas
+                      // antigas, cuja chave não tem ano).
+                      const jaExiste = (currentPatient.customGasometriaCols || []).some((c) => {
+                        const reg = currentPatient.gasometriaHistory?.[c] || {};
+                        const dataC = reg._data || "";
+                        const horaC = reg._hora || (c.split(" - ")[1] || "");
+                        return dataC === gasoNovaData && horaC === gasoNovaHora;
+                      });
+                      if (jaExiste) {
                         alert("Já existe uma gasometria nesse dia e horário.");
                         return;
                       }
+
                       if (localEditRef) localEditRef.current = true;
                       const up = [...patients];
                       if (!up[activeTab].customGasometriaCols) up[activeTab].customGasometriaCols = [];
