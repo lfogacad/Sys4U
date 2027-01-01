@@ -143,3 +143,32 @@ export const salvarMedicamentosUsoHabitual = async (pacienteDocId, texto, userPr
   );
   return true;
 };
+
+// =============================================================
+// FASE 3 — HPP / Comorbidades
+// Fonte única: pacientes/{docId}.hppComorbidades
+// =============================================================
+export const lerHppComorbidades = async (pacienteDocId) => {
+  if (!pacienteDocId) return '';
+  const snap = await getDoc(doc(db, COLECAO_PACIENTES, pacienteDocId));
+  return snap.exists() ? String(snap.data().hppComorbidades || '') : '';
+};
+
+export const salvarHppComorbidades = async (pacienteDocId, valor, usuarioAtual) => {
+  if (!pacienteDocId) return;
+  await setDoc(doc(db, COLECAO_PACIENTES, pacienteDocId), {
+    hppComorbidades: String(valor || '').trim(),
+    atualizadoPor: usuarioAtual?.nome || 'Usuário',
+    dataAtualizacao: serverTimestamp()
+  }, { merge: true });
+};
+
+export const ouvirHppPaciente = (pacienteDocId, callback) => {
+  if (!pacienteDocId) return () => {};
+  const ref = doc(db, COLECAO_PACIENTES, pacienteDocId);
+  return onSnapshot(
+    ref,
+    (snap) => callback(snap.exists() ? String(snap.data().hppComorbidades || '') : ''),
+    (err) => console.warn('[SYS4U] Falha ao ouvir HPP:', err)
+  );
+};

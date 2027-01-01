@@ -11,6 +11,7 @@ import ModalSugestaoATB from "../../components/modals/ModalSugestaoATB";
 import ModalAjusteRenalATB from '../../components/modals/ModalAjusteRenalATB';
 import SofaDashboard from '../../features/medical/SofaDashboard';
 import { ModalPortal } from '../../components/ModuloUTI';
+import { salvarHppComorbidades } from '../../utils/prontuarioPermanente';
 
 const formatarDataBR = (dataISO) => {
   if (!dataISO) return "";
@@ -405,7 +406,12 @@ const diureseStats = typeof analyzeOliguriaForSOFA === 'function' ? analyzeOligu
           <textarea 
             value={currentPatient.comorbidades || ""} 
             onChange={(e) => updateP("comorbidades", e.target.value)} 
-            onBlur={() => handleBlurSave("Médico: Editou HPP/Comorbidades")}
+            onBlur={(e) => {
+              handleBlurSave("Médico: Editou HPP/Comorbidades");
+              if (mucPacienteRef.current) {
+                salvarHppComorbidades(mucPacienteRef.current, e.target.value, userProfile);
+              }
+            }}
             className="w-full p-2 border rounded-lg h-24 bg-white resize-none outline-none focus:ring-2 focus:ring-teal-100" 
           />
         </div>

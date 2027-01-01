@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { doc, setDoc, getDocs, getDoc, deleteDoc, collection, addDoc, arrayUnion, writeBatch, increment,
-         onSnapshot, query, where, updateDoc, orderBy, limit, serverTimestamp, FieldPath, deleteField } from 'firebase/firestore';
+         onSnapshot, query, where, updateDoc, orderBy, limit, serverTimestamp, FieldPath } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import {
   Stethoscope, HeartPulse, Brain, Wind, Utensils, Apple, BedDouble,
@@ -31,7 +31,8 @@ import { inserirCulturasDoDia } from '../utils/culturasAcoes';
 import {
   cpfDigitos, acharPacientePorCpf, ouvirAlertasPaciente,
   adicionarAlertaPaciente, resolverAlertaPaciente,
-  salvarMedicamentosUsoHabitual, lerMedicamentosUsoHabitual
+  salvarMedicamentosUsoHabitual, lerMedicamentosUsoHabitual,
+  salvarHppComorbidades, lerHppComorbidades, ouvirHppPaciente
 } from '../utils/prontuarioPermanente';
 import {
   EXAM_ROWS,
@@ -1411,6 +1412,58 @@ const ModuloUTI = ({ user, userProfile, unidadeAtiva, handleLogout }) => {
     return () => { ativo = false; if (typeof unsub === 'function') unsub(); };
   }, [currentPatient?.cpf]);
 
+  // ============================================================
+  // HPP / Comorbidades — FONTE ÚNICA: pacientes/{docId}.hppComorbidades
+  // `comorbidades` no leito passa a existir SÓ em memória (projeção).
+  // ============================================================
+  const hppServidorRef = useRef("");
+  const hppPrimeiroSnapRef = useRef(true);
+
+  useEffect(() => {
+    hppServidorRef.current = "";
+    hppPrimeiroSnapRef.current = true;
+    if (!pacienteDocId) return;
+
+    const aplicarLocal = (valor) => {
+      setPatients((prev) => {
+        const novos = [...prev];
+        if (!novos[activeTab]) return prev;
+        novos[activeTab] = { ...novos[activeTab], comorbidades: valor };
+        patientsRef.current = novos;
+        return novos;
+      });
+    };
+
+    const unsub = ouvirHppPaciente(pacienteDocId, (valorServidor) => {
+      const norm = (s) => String(s || "").trim();
+      const v = norm(valorServidor);
+      const localAtual = norm(patientsRef.current?.[activeTab]?.comorbidades);
+      const ultimoAplicado = norm(hppServidorRef.current);
+      const primeiro = hppPrimeiroSnapRef.current;
+      hppPrimeiroSnapRef.current = false;
+
+      if (primeiro) {
+        // Primeiro snapshot: o servidor manda.
+        hppServidorRef.current = v;
+        if (v !== localAtual) aplicarLocal(v);
+        return;
+      }
+
+      if (v === ultimoAplicado) return;
+
+      // Médico digitando: estado local divergiu do último valor do servidor.
+      if (localAtual && localAtual !== ultimoAplicado) {
+        if (v === localAtual) hppServidorRef.current = v;
+        return;
+      }
+
+      hppServidorRef.current = v;
+      aplicarLocal(v);
+    });
+
+    return () => { if (typeof unsub === "function") unsub(); };
+  }, [pacienteDocId, activeTab]);
+
   // Efeito para buscar a fila de espera da UTI em tempo real
   useEffect(() => {
     if (!db) return;
@@ -1543,6 +1596,13 @@ const uniqueGasoCols = [...custom].sort((a, b) => parseDateForSort(b) - parseDat
       delete payloadBH.admissionData;
       delete payloadBH.admissaoMedica;
       delete payloadBH.historiaClinica;
+      // 🏛️ HPP/Comorbidades: fonte única é pacientes/{docId}.hppComorbidades.
+      // A cópia do leito é só projeção em memória — não volta para o Firestore.
+      // Exceção: paciente sem CPF (não há ficha em "pacientes") — mantém a
+      // cópia no leito para não perder o dado.
+      if (String(pacienteSeguro.cpf || "").replace(/\D/g, "")) {
+        delete payloadBH.comorbidades;
+      }
       delete payloadBH.bh_previous;
       if (pacienteSeguro.bh !== undefined) {
         payloadBH.bh = pacienteSeguro.bh;
@@ -3014,7 +3074,6 @@ const formatarData = (dataStr) => {
     r.bh.date = r.bh.date || getManausDateStr();
     r.procedencia = admissionData.origem;
     r.diagnostico = admissionData.diagAgudos;
-    r.comorbidades = admissionData.diagCronicos;
 
     const getVal = (s) => parseInt(s?.split(" ")[0]) || 0;
     const ao = getVal(admissionData.ecg_ao);
@@ -3100,20 +3159,40 @@ MOBILIDADE BASAL: ${admissionData.mobilidadeBasal || "-"}`;
 
     r.historiaClinica = historiaAbaMedica;
     r.admissionData = admissionData;
-    // Espelha o MUC confirmado na admissão no prontuário permanente.
-    // AGUARDADO de propósito: sem await o MedicalDashboard pode abrir
-    // antes da gravação e ler o valor antigo de medicamentosUsoHabitual.
+    // =========================================================
+    // ESPELHO NO PRONTUÁRIO PERMANENTE (pacientes/{docId})
+    //   MUC → medicamentosUsoHabitual
+    //   HPP → hppComorbidades   (FONTE ÚNICA)
+    // Campo vazio no modal: só limpa o permanente se ele tinha valor.
+    // AGUARDADO de propósito (o dashboard pode abrir antes da gravação).
+    // =========================================================
     try {
-      const textoMuc = String(admissionData.medicamentos || '').trim();
-      const cpfMuc = String(
+      const cpfPer = String(
         admissionData.cpf || currentPatient?.cpf || patients?.[activeTab]?.cpf || ''
       ).replace(/\D/g, '');
-      if (textoMuc && cpfMuc) {
-        const pac = await acharPacientePorCpf(cpfMuc);
-        if (pac?.id) await salvarMedicamentosUsoHabitual(pac.id, textoMuc, userProfile);
+      if (cpfPer) {
+        const pac = await acharPacientePorCpf(cpfPer);
+        if (pac?.id) {
+          const textoMuc = String(admissionData.medicamentos || '').trim();
+          const textoHpp = String(admissionData.diagCronicos || '').trim();
+
+          if (textoMuc) {
+            await salvarMedicamentosUsoHabitual(pac.id, textoMuc, userProfile);
+          } else {
+            const atualMuc = await lerMedicamentosUsoHabitual(pac.id);
+            if (atualMuc) await salvarMedicamentosUsoHabitual(pac.id, '', userProfile);
+          }
+
+          if (textoHpp) {
+            await salvarHppComorbidades(pac.id, textoHpp, userProfile);
+          } else {
+            const atualHpp = await lerHppComorbidades(pac.id);
+            if (atualHpp) await salvarHppComorbidades(pac.id, '', userProfile);
+          }
+        }
       }
     } catch (e) {
-      console.warn('[SYS4U] Falha ao gravar MUC permanente na admissão:', e);
+      console.warn('[SYS4U] Falha ao gravar MUC/HPP permanente na admissão:', e);
     }
     r.medical = {
       ...(r.medical || {}),
@@ -3158,7 +3237,6 @@ MOBILIDADE BASAL: ${admissionData.mobilidadeBasal || "-"}`;
       idInternacao: r.idInternacao || "",
       procedencia: r.procedencia || "",
       diagnostico: r.diagnostico || "",
-      comorbidades: r.comorbidades || "",
       saps3: r.saps3 || {}
     }, { merge: true });
 
@@ -4388,7 +4466,20 @@ ${physioData.condutas || "Nenhuma conduta descrita."}`;
             const origem = adm.origem || "Não informada";
             const historia = adm.historia || "Sem registro";
             const diagAgudos = adm.diagAgudos || "Sem registro";
-            const hpp = adm.diagCronicos || "Sem registro";
+            // HPP: prioriza o campo permanente (pacientes.hppComorbidades), que é
+            // o que é editado na MedicalDashboard. Só cai no valor da admissão
+            // (congelado) quando o permanente ainda estiver vazio.
+            let hppPermanente = "";
+            try {
+              const cpfHpp = cpfDigitos(pacienteAlvo.cpf || adm.cpf || "");
+              if (cpfHpp) {
+                const pacHpp = await acharPacientePorCpf(cpfHpp);
+                if (pacHpp?.id) hppPermanente = await lerHppComorbidades(pacHpp.id);
+              }
+            } catch (e) {
+              console.warn("[SYS4U] Falha ao ler HPP permanente para a evolução:", e);
+            }
+            const hpp = hppPermanente || adm.diagCronicos || "Sem registro";
             // MUC: prioriza o campo do prontuário permanente (o que é editado
             // na História Clínica do MedicalDashboard). Só cai no valor da
             // admissão (congelado) quando o permanente ainda estiver vazio.
